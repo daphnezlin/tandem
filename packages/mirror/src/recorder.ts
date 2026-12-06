@@ -1,6 +1,7 @@
 import type { Batch, BatchStats, ElementNode, Op, Snapshot } from "./protocol.ts";
 import {
   NodeRegistry,
+  rewriteCssUrls,
   isMirrorable,
   readProps,
   readText,
@@ -30,6 +31,7 @@ export class ChangeRecorder {
   private observer: MutationObserver;
   private pending: MutationRecord[] = [];
   private dirtyProps = new Set<Element>();
+  private cssOps: { el: Element; op: { k: "cssInsert"; index: number; rule: string } | { k: "cssDelete"; index: number } }[] = [];
   private scheduled = false;
   private seq = 0;
   private root: Element | null = null;
@@ -54,8 +56,8 @@ export class ChangeRecorder {
       attributes: true,
       characterData: true,
     });
-    this.doc.addEventListener("input", this.onInput, true);
-    this.doc.addEventListener("change", this.onInput, true);
+    for (const type of MEDIA_EVENTS) this.doc.addEventListener(type, this.onInput, true);
+    watchStylesheets(this.doc).add(this);
     const view = this.doc.defaultView;
     return {
       url: this.doc.URL,
@@ -66,8 +68,9 @@ export class ChangeRecorder {
 
   stop(): void {
     this.observer.disconnect();
-    this.doc.removeEventListener("input", this.onInput, true);
-    this.doc.removeEventListener("change", this.onInput, true);
+    for (const type of MEDIA_EVENTS) this.doc.removeEventListener(type, this.onInput, true);
+    watchStylesheets(this.doc).delete(this);
+    this.cssOps = [];
     this.pending = [];
     this.dirtyProps.clear();
   }
@@ -79,6 +82,11 @@ export class ChangeRecorder {
       this.scheduleFlush();
     }
   };
+
+  onCssChange(el: Element, op: { k: "cssInsert"; index: number; rule: string } | { k: "cssDelete"; index: number }): void {
+    this.cssOps.push({ el, op });
+    this.scheduleFlush();
+  }
 
   private scheduleFlush(): void {
     if (this.scheduled) return;
@@ -96,7 +104,7 @@ export class ChangeRecorder {
   flush(): Batch | null {
     const records = this.pending.concat(this.observer.takeRecords());
     this.pending = [];
-    if (records.length === 0 && this.dirtyProps.size === 0) return null;
+    if (records.length === 0 && this.dirtyProps.size === 0 && this.cssOps.length === 0) return null;
 
     const registry = this.registry;
     const base = this.doc.baseURI;
@@ -104,7 +112,7 @@ export class ChangeRecorder {
     const removed = new Set<Node>();
     const attrChanges = new Map<Element, Set<string>>();
     const textChanges = new Set<Node>();
-    let changes = this.dirtyProps.size;
+    let changes = this.dirtyProps.size + this.cssOps.length;
 
     for (const record of records) {
       changes += record.type === "childList" ? record.addedNodes.length + record.removedNodes.length : 1;
@@ -198,11 +206,51 @@ export class ChangeRecorder {
     }
     this.dirtyProps.clear();
 
+    for (const { el, op } of this.cssOps) {
+      if (!this.inDocument(el) || (fresh.has(el) && !el.textContent?.trim())) continue;
+      const id = registry.get(el);
+      if (id === undefined) continue;
+      ops.push(op.k === "cssInsert" ? { k: "cssInsert", id, index: op.index, rule: rewriteCssUrls(op.rule, base) } : { k: "cssDelete", id, index: op.index });
+    }
+    this.cssOps = [];
+
     if (ops.length === 0) return null;
     const batch: Batch = { seq: ++this.seq, ops };
     this.options.onBatch?.(batch, { records: records.length, changes, ops: ops.length });
     return batch;
   }
+}
+
+const MEDIA_EVENTS = ["input", "change", "play", "pause", "seeked"];
+
+const watchers = new WeakMap<Window, Set<ChangeRecorder>>();
+
+function watchStylesheets(doc: Document): Set<ChangeRecorder> {
+  const win = doc.defaultView as (Window & typeof globalThis) | null;
+  if (!win) return new Set();
+  let recorders = watchers.get(win);
+  if (recorders) return recorders;
+  const active = new Set<ChangeRecorder>();
+  recorders = active;
+  watchers.set(win, active);
+  const proto = win.CSSStyleSheet.prototype;
+  const insertRule = proto.insertRule;
+  const deleteRule = proto.deleteRule;
+  const notify = (sheet: CSSStyleSheet, op: { k: "cssInsert"; index: number; rule: string } | { k: "cssDelete"; index: number }) => {
+    const owner = sheet.ownerNode;
+    if (!owner || owner.nodeType !== Node.ELEMENT_NODE || (owner as Element).tagName !== "STYLE") return;
+    for (const recorder of active) recorder.onCssChange(owner as Element, op);
+  };
+  proto.insertRule = function (this: CSSStyleSheet, rule: string, index?: number) {
+    const at = insertRule.call(this, rule, index);
+    notify(this, { k: "cssInsert", index: at, rule: this.cssRules[at]?.cssText ?? rule });
+    return at;
+  };
+  proto.deleteRule = function (this: CSSStyleSheet, index: number) {
+    deleteRule.call(this, index);
+    notify(this, { k: "cssDelete", index });
+  };
+  return active;
 }
 
 function hasSkippedAncestor(node: Node, root: Element): boolean {

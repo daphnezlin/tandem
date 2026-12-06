@@ -16,6 +16,7 @@ const flag = (name: string, fallback: string) => {
 const sitesFile = flag("sites", here("./sites.txt"));
 const activitySeconds = Number(flag("seconds", "10"));
 const headed = args.includes("--headed");
+const proxy = !args.includes("--no-proxy");
 const viewport = { width: 1280, height: 800 };
 
 const sites = readFileSync(sitesFile, "utf8")
@@ -109,7 +110,10 @@ async function measure(url: string): Promise<Result> {
       await host.mouse.wheel(0, i < steps / 2 ? 600 : -600);
       await host.waitForTimeout(250);
     }
-    await host.evaluate(() => window.scrollTo(0, 0));
+    await host.evaluate(() => {
+      window.scrollTo(0, 0);
+      document.querySelectorAll("video, audio").forEach((m) => (m as HTMLMediaElement).pause());
+    });
     await host.waitForTimeout(800);
 
     const features = await host.evaluate(() => {
@@ -136,6 +140,22 @@ async function measure(url: string): Promise<Result> {
     });
 
     const viewer = await context.newPage();
+    if (proxy) {
+      await viewer.route("**/*", async (route) => {
+        const request = route.request();
+        if (request.url().startsWith("data:") || request.url().startsWith("about:")) return route.continue();
+        try {
+          const response = await context.request.fetch(request, { maxRedirects: 5, timeout: 15_000 });
+          const headers: Record<string, string> = { ...response.headers(), "access-control-allow-origin": "*" };
+          for (const name of ["content-encoding", "content-length", "transfer-encoding", "content-security-policy", "x-frame-options"]) {
+            delete headers[name];
+          }
+          await route.fulfill({ status: response.status(), headers, body: await response.body() });
+        } catch {
+          await route.abort().catch(() => {});
+        }
+      });
+    }
     await viewer.setContent("<!doctype html><html><head></head><body></body></html>");
     await inject(viewer);
     const missing = await viewer.evaluate(
@@ -149,7 +169,23 @@ async function measure(url: string): Promise<Result> {
       { snapshot: started.snapshot, batches },
     );
     await viewer.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => {});
+    await viewer.evaluate(() =>
+      Promise.all(
+        Array.from(document.querySelectorAll("video")).map((v) =>
+          v.readyState >= 2 && !v.seeking
+            ? null
+            : new Promise((r) => {
+                v.addEventListener("seeked", r, { once: true });
+                v.addEventListener("loadeddata", r, { once: true });
+                setTimeout(r, 3000);
+              }),
+        ),
+      ),
+    );
     await viewer.waitForTimeout(1500);
+    const freeze = "*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important}";
+    await Promise.all([host.addStyleTag({ content: freeze }), viewer.addStyleTag({ content: freeze })]);
+    await host.waitForTimeout(300);
 
     const fontsViewer = await viewer.evaluate(loadedFonts);
     const [a, b] = await Promise.all([host.screenshot(), viewer.screenshot()]);
@@ -246,5 +282,6 @@ for (const r of ok) {
     `${r.url} | ${r.fidelity} | ${r.serializeMs} | ${r.snapshotGzipKB} | ${r.changes} -> ${r.ops} | ${r.opsGzipKBPerMin} | ${r.fontsHost}/${r.fontsViewer} | ${f.canvas} ${f.iframes} ${f.video} ${f.shadowRoots} ${f.scriptStyles}`,
   );
 }
-console.log("\nsummary", summary);
+console.log(`\nasset proxy: ${proxy ? "on (simulates the planned host-side asset proxy)" : "off"}`);
+console.log("summary", summary);
 console.log(`saved results/${stamp}/ (screenshots for sites under 95%)`);

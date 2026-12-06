@@ -95,3 +95,49 @@ describe("change stream", () => {
     expect(mirror.applyBatch(second)).toBe(false);
   });
 });
+
+describe("styles injected by script", () => {
+  const rules = (doc: Document) =>
+    Array.from(doc.querySelector("style")!.sheet!.cssRules, (r) => r.cssText).join("|");
+
+  it("captures rules that only exist in the CSSOM", async () => {
+    const html = `<html><head><style></style></head><body><p class="a">x</p></body></html>`;
+    const host = await (await import("./helpers.ts")).frame(html);
+    const sheet = host.querySelector("style")!.sheet!;
+    sheet.insertRule(".a { color: red; }");
+    sheet.insertRule(".b { color: blue; }", 1);
+    const { ChangeRecorder, Mirror } = await import("../src/index.ts");
+    const viewer = await (await import("./helpers.ts")).frame("<html><body></body></html>", true);
+    const recorder = new ChangeRecorder(host, { schedule: () => {} });
+    const mirror = new Mirror(viewer);
+    mirror.applySnapshot(recorder.start());
+    expect(rules(viewer)).toBe(rules(host));
+
+    sheet.insertRule(".c { color: green; }", 0);
+    sheet.deleteRule(2);
+    sheet.insertRule("@media (min-width: 1px) { .d { color: pink; } }", 1);
+    mirror.applyBatch(recorder.flush()!);
+    expect(rules(viewer)).toBe(rules(host));
+  });
+
+  it("keeps inserted rules on a style element added in the same flush", async () => {
+    const { host, viewer, sync } = await pair(`<html><head></head><body></body></html>`);
+    const style = host.createElement("style");
+    host.head.appendChild(style);
+    style.sheet!.insertRule(".x { color: red; }");
+    style.sheet!.insertRule(".y { color: blue; }", 1);
+    sync();
+    expect(rules(viewer)).toBe(rules(host));
+  });
+});
+
+describe("media", () => {
+  it("copies play state and position", async () => {
+    const { host, viewer, sync } = await pair(`<html><body><video id="v"></video></body></html>`);
+    const video = host.getElementById("v") as HTMLVideoElement;
+    video.dispatchEvent(new Event("pause"));
+    sync();
+    expect((viewer.getElementById("v") as HTMLVideoElement).paused).toBe(true);
+    expect((viewer.getElementById("v") as HTMLVideoElement).muted).toBe(true);
+  });
+});

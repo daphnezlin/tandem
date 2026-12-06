@@ -8,6 +8,8 @@ Work in progress. Right now this is the mirroring engine: it snapshots a live pa
 
 - **Snapshot.** Every node gets a numeric id. The page is serialized as a tree with absolute URLs, current form values, and no scripts or inline event handlers. Password and card fields are masked before anything leaves the page.
 - **Change stream.** A `MutationObserver` collects changes, and each flush reduces them to their net effect: nodes added and removed in the same flush disappear, repeated attribute and text changes collapse into one op, and moved nodes are removed and re-added.
+- **Styles added by JavaScript.** Libraries like emotion and styled-components insert rules with `insertRule`, so the `<style>` tag looks empty in the DOM. The recorder reads those rules from the CSSOM in the snapshot and patches `insertRule`/`deleteRule` to stream later changes.
+- **Media.** Play state and position of `<video>` and `<audio>` are copied. Viewer media is always muted.
 - **Ordering.** New subtrees are emitted in reverse document order, so every insert's `before` sibling already exists on the viewer.
 - **Mirror.** The viewer applies the snapshot and then each batch in order. A skipped batch is detected by its sequence number so the viewer can ask for a fresh snapshot.
 
@@ -28,7 +30,7 @@ pnpm bench
 pnpm bench --sites my-sites.txt --seconds 20
 ```
 
-For every site in `bench/sites.txt` it loads the page, starts recording, scrolls for a while, rebuilds the page in a second tab from the snapshot and the recorded batches, and compares screenshots. It reports visual fidelity, snapshot time and size, mutation records vs emitted ops, and bandwidth per minute. Results go to `bench/results/`.
+For every site in `bench/sites.txt` it loads the page, starts recording, scrolls for a while, rebuilds the page in a second tab from the snapshot and the recorded batches, and compares screenshots. Media is paused and animations are frozen on both sides before the screenshots so timing doesn't count as a difference. The viewer loads assets through a proxy that adds CORS headers (turn it off with `--no-proxy`), which stands in for the asset proxy the extension will have, since fonts and some images refuse to load from another origin. It reports visual fidelity, snapshot time and size, mutation records vs emitted ops, and bandwidth per minute. Results go to `bench/results/`.
 
 ## Layout
 
