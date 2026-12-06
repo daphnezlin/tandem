@@ -1,0 +1,38 @@
+# tandem
+
+Use any website together. One person shares a tab, everyone else opens a link and sees it live, and anyone with control can click, type and navigate while the whole group follows.
+
+Work in progress. Right now this is the mirroring engine: it snapshots a live page, streams every DOM change after that, and rebuilds the page somewhere else without running any of the site's JavaScript.
+
+## How the mirror works
+
+- **Snapshot.** Every node gets a numeric id. The page is serialized as a tree with absolute URLs, current form values, and no scripts or inline event handlers. Password and card fields are masked before anything leaves the page.
+- **Change stream.** A `MutationObserver` collects changes, and each flush reduces them to their net effect: nodes added and removed in the same flush disappear, repeated attribute and text changes collapse into one op, and moved nodes are removed and re-added.
+- **Ordering.** New subtrees are emitted in reverse document order, so every insert's `before` sibling already exists on the viewer.
+- **Mirror.** The viewer applies the snapshot and then each batch in order. A skipped batch is detected by its sequence number so the viewer can ask for a fresh snapshot.
+
+## Tests
+
+```bash
+pnpm install
+pnpm --filter @tandem/mirror exec playwright install chromium
+pnpm test
+```
+
+Tests run in real Chromium (Vitest browser mode). The property test generates random batches of DOM mutations (inserts, removals, moves between parents, attribute and text changes, script nodes) and checks that the mirror matches the host exactly after every flush.
+
+## Benchmark
+
+```bash
+pnpm bench
+pnpm bench --sites my-sites.txt --seconds 20
+```
+
+For every site in `bench/sites.txt` it loads the page, starts recording, scrolls for a while, rebuilds the page in a second tab from the snapshot and the recorded batches, and compares screenshots. It reports visual fidelity, snapshot time and size, mutation records vs emitted ops, and bandwidth per minute. Results go to `bench/results/`.
+
+## Layout
+
+```
+packages/mirror   serializer, change recorder, mirror
+bench             real-site benchmark
+```

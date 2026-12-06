@@ -1,0 +1,161 @@
+import type { ElementNode, FormProps, NodeId, SerializedNode } from "./protocol.ts";
+
+const HTML_NS = "http://www.w3.org/1999/xhtml";
+const SKIPPED_TAGS = new Set(["SCRIPT", "NOSCRIPT", "TEMPLATE"]);
+const URL_ATTRS = new Set(["href", "src", "action", "formaction", "poster", "background", "xlink:href"]);
+const CSS_URL = /url\(\s*(['"]?)(.*?)\1\s*\)/g;
+
+export class NodeRegistry {
+  private ids = new WeakMap<Node, NodeId>();
+  private next = 1;
+
+  get(node: Node): NodeId | undefined {
+    return this.ids.get(node);
+  }
+
+  assign(node: Node): NodeId {
+    const id = this.next++;
+    this.ids.set(node, id);
+    return id;
+  }
+
+  forget(node: Node): void {
+    this.ids.delete(node);
+  }
+}
+
+export interface SerializeOptions {
+  isMasked?: (el: Element) => boolean;
+}
+
+export function defaultIsMasked(el: Element): boolean {
+  if (el.closest("[data-private]")) return true;
+  if (el.tagName === "INPUT") {
+    if ((el as HTMLInputElement).type === "password") return true;
+    if ((el.getAttribute("autocomplete") ?? "").startsWith("cc-")) return true;
+  }
+  return false;
+}
+
+export function isSkipped(node: Node): boolean {
+  return node.nodeType === Node.ELEMENT_NODE && SKIPPED_TAGS.has((node as Element).tagName);
+}
+
+export function isMirrorable(node: Node): boolean {
+  const type = node.nodeType;
+  if (type === Node.TEXT_NODE || type === Node.COMMENT_NODE) return true;
+  return type === Node.ELEMENT_NODE && !isSkipped(node);
+}
+
+export function absolutize(value: string, base: string): string {
+  const trimmed = value.trim();
+  if (trimmed === "" || trimmed.startsWith("#") || trimmed.startsWith("data:")) return value;
+  if (/^\s*javascript:/i.test(trimmed)) return "#";
+  try {
+    return new URL(trimmed, base).href;
+  } catch {
+    return value;
+  }
+}
+
+export function rewriteCssUrls(css: string, base: string): string {
+  return css.replace(CSS_URL, (match, quote: string, url: string) => {
+    if (url.startsWith("data:")) return match;
+    return `url(${quote}${absolutize(url, base)}${quote})`;
+  });
+}
+
+function rewriteSrcset(value: string, base: string): string {
+  return value
+    .split(",")
+    .map((candidate) => {
+      const parts = candidate.trim().split(/\s+/);
+      const url = parts.shift();
+      if (!url) return candidate;
+      return [absolutize(url, base), ...parts].join(" ");
+    })
+    .join(", ");
+}
+
+export function rewriteAttr(name: string, value: string, base: string): string | null {
+  const lower = name.toLowerCase();
+  if (lower.startsWith("on")) return null;
+  if (lower === "srcset" || lower === "imagesrcset") return rewriteSrcset(value, base);
+  if (lower === "style") return rewriteCssUrls(value, base);
+  if (URL_ATTRS.has(lower)) return absolutize(value, base);
+  return value;
+}
+
+export function readAttrs(el: Element, base: string): Record<string, string> {
+  const attrs: Record<string, string> = {};
+  for (const attr of Array.from(el.attributes)) {
+    const value = rewriteAttr(attr.name, attr.value, base);
+    if (value !== null) attrs[attr.name] = value;
+  }
+  if (el.tagName === "META" && (el.getAttribute("http-equiv") ?? "").toLowerCase() === "refresh") {
+    delete attrs["content"];
+  }
+  return attrs;
+}
+
+export function readText(node: CharacterData, base: string): string {
+  const parent = node.parentElement;
+  if (parent?.tagName === "STYLE") return rewriteCssUrls(node.data, base);
+  return node.data;
+}
+
+function mask(value: string): string {
+  return "•".repeat(value.length);
+}
+
+export function readProps(el: Element, options: SerializeOptions): FormProps | undefined {
+  const masked = (options.isMasked ?? defaultIsMasked)(el);
+  if (el.tagName === "INPUT") {
+    const input = el as HTMLInputElement;
+    if (input.type === "checkbox" || input.type === "radio") return { checked: input.checked };
+    if (input.type === "file") return undefined;
+    return { value: masked ? mask(input.value) : input.value };
+  }
+  if (el.tagName === "TEXTAREA") {
+    const area = el as HTMLTextAreaElement;
+    return { value: masked ? mask(area.value) : area.value };
+  }
+  if (el.tagName === "SELECT") return { selectedIndex: (el as HTMLSelectElement).selectedIndex };
+  return undefined;
+}
+
+export function serializeNode(
+  node: Node,
+  registry: NodeRegistry,
+  options: SerializeOptions = {},
+  visited?: WeakSet<Node>,
+): SerializedNode | null {
+  if (!isMirrorable(node)) return null;
+  const base = node.ownerDocument?.baseURI ?? "";
+  const id = registry.assign(node);
+  visited?.add(node);
+
+  if (node.nodeType === Node.TEXT_NODE) {
+    return { id, t: "text", text: readText(node as Text, base) };
+  }
+  if (node.nodeType === Node.COMMENT_NODE) {
+    return { id, t: "comment", text: (node as Comment).data };
+  }
+
+  const el = node as Element;
+  const out: ElementNode = {
+    id,
+    t: "el",
+    tag: el.localName,
+    attrs: readAttrs(el, base),
+    children: [],
+  };
+  if (el.namespaceURI && el.namespaceURI !== HTML_NS) out.ns = el.namespaceURI;
+  for (const child of Array.from(el.childNodes)) {
+    const serialized = serializeNode(child, registry, options, visited);
+    if (serialized) out.children.push(serialized);
+  }
+  const props = readProps(el, options);
+  if (props) out.props = props;
+  return out;
+}

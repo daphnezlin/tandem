@@ -1,0 +1,213 @@
+import type { Batch, BatchStats, ElementNode, Op, Snapshot } from "./protocol.ts";
+import {
+  NodeRegistry,
+  isMirrorable,
+  readProps,
+  readText,
+  rewriteAttr,
+  serializeNode,
+  type SerializeOptions,
+} from "./serialize.ts";
+
+export interface RecorderOptions extends SerializeOptions {
+  onBatch?: (batch: Batch, stats: BatchStats) => void;
+  schedule?: (flush: () => void) => void;
+}
+
+const defaultSchedule = (flush: () => void) => {
+  let done = false;
+  const run = () => {
+    if (done) return;
+    done = true;
+    flush();
+  };
+  requestAnimationFrame(run);
+  setTimeout(run, 100);
+};
+
+export class ChangeRecorder {
+  readonly registry = new NodeRegistry();
+  private observer: MutationObserver;
+  private pending: MutationRecord[] = [];
+  private dirtyProps = new Set<Element>();
+  private scheduled = false;
+  private seq = 0;
+  private root: Element | null = null;
+
+  constructor(
+    private doc: Document,
+    private options: RecorderOptions = {},
+  ) {
+    this.observer = new MutationObserver((records) => {
+      this.pending.push(...records);
+      this.scheduleFlush();
+    });
+  }
+
+  start(): Snapshot {
+    const root = this.doc.documentElement;
+    this.root = root;
+    const serialized = serializeNode(root, this.registry, this.options) as ElementNode;
+    this.observer.observe(root, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      characterData: true,
+    });
+    this.doc.addEventListener("input", this.onInput, true);
+    this.doc.addEventListener("change", this.onInput, true);
+    const view = this.doc.defaultView;
+    return {
+      url: this.doc.URL,
+      root: serialized,
+      viewport: { width: view?.innerWidth ?? 0, height: view?.innerHeight ?? 0 },
+    };
+  }
+
+  stop(): void {
+    this.observer.disconnect();
+    this.doc.removeEventListener("input", this.onInput, true);
+    this.doc.removeEventListener("change", this.onInput, true);
+    this.pending = [];
+    this.dirtyProps.clear();
+  }
+
+  private onInput = (event: Event) => {
+    const target = event.target as Node | null;
+    if (target && target.nodeType === Node.ELEMENT_NODE) {
+      this.dirtyProps.add(target as Element);
+      this.scheduleFlush();
+    }
+  };
+
+  private scheduleFlush(): void {
+    if (this.scheduled) return;
+    this.scheduled = true;
+    (this.options.schedule ?? defaultSchedule)(() => {
+      this.scheduled = false;
+      this.flush();
+    });
+  }
+
+  private inDocument(node: Node): boolean {
+    return this.root !== null && node.isConnected && this.root.contains(node);
+  }
+
+  flush(): Batch | null {
+    const records = this.pending.concat(this.observer.takeRecords());
+    this.pending = [];
+    if (records.length === 0 && this.dirtyProps.size === 0) return null;
+
+    const registry = this.registry;
+    const base = this.doc.baseURI;
+    const added = new Set<Node>();
+    const removed = new Set<Node>();
+    const attrChanges = new Map<Element, Set<string>>();
+    const textChanges = new Set<Node>();
+
+    for (const record of records) {
+      if (record.type === "childList") {
+        record.removedNodes.forEach((n) => removed.add(n));
+        record.addedNodes.forEach((n) => added.add(n));
+      } else if (record.type === "attributes") {
+        const el = record.target as Element;
+        let names = attrChanges.get(el);
+        if (!names) attrChanges.set(el, (names = new Set()));
+        names.add(record.attributeName!);
+      } else {
+        textChanges.add(record.target);
+      }
+    }
+
+    const ops: Op[] = [];
+    const removedIds = new Set<number>();
+
+    const emitRemove = (node: Node) => {
+      const id = registry.get(node);
+      if (id === undefined || removedIds.has(id)) return;
+      removedIds.add(id);
+      ops.push({ k: "remove", id });
+      registry.forget(node);
+    };
+
+    for (const node of removed) emitRemove(node);
+
+    const candidates: Node[] = [];
+    for (const node of added) {
+      if (!this.inDocument(node) || !isMirrorable(node)) continue;
+      if (hasSkippedAncestor(node, this.root!)) continue;
+      candidates.push(node);
+    }
+    const roots = candidates.filter(
+      (node) => !candidates.some((other) => other !== node && other.contains(node)),
+    );
+    roots.sort((a, b) =>
+      a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? 1 : -1,
+    );
+
+    const fresh = new WeakSet<Node>();
+    for (const node of roots) {
+      emitRemove(node);
+      const parentId = node.parentNode ? registry.get(node.parentNode) : undefined;
+      if (parentId === undefined) continue;
+      let sibling = node.nextSibling;
+      while (sibling && (registry.get(sibling) === undefined || !isMirrorable(sibling))) {
+        sibling = sibling.nextSibling;
+      }
+      const serialized = serializeNode(node, registry, this.options, fresh);
+      if (!serialized) continue;
+      ops.push({
+        k: "add",
+        parent: parentId,
+        before: sibling ? registry.get(sibling)! : null,
+        node: serialized,
+      });
+    }
+
+    for (const [el, names] of attrChanges) {
+      if (fresh.has(el) || !this.inDocument(el)) continue;
+      const id = registry.get(el);
+      if (id === undefined) continue;
+      for (const name of names) {
+        const raw = el.getAttribute(name);
+        if (raw === null) {
+          ops.push({ k: "attr", id, name, value: null });
+          continue;
+        }
+        const value = rewriteAttr(name, raw, base);
+        if (value !== null) ops.push({ k: "attr", id, name, value });
+      }
+    }
+
+    for (const node of textChanges) {
+      if (fresh.has(node) || !this.inDocument(node)) continue;
+      const id = registry.get(node);
+      if (id === undefined) continue;
+      const text =
+        node.nodeType === Node.TEXT_NODE ? readText(node as Text, base) : (node as CharacterData).data;
+      ops.push({ k: "text", id, text });
+    }
+
+    for (const el of this.dirtyProps) {
+      if (fresh.has(el) || !this.inDocument(el)) continue;
+      const id = registry.get(el);
+      const props = readProps(el, this.options);
+      if (id !== undefined && props) ops.push({ k: "prop", id, props });
+    }
+    this.dirtyProps.clear();
+
+    if (ops.length === 0) return null;
+    const batch: Batch = { seq: ++this.seq, ops };
+    this.options.onBatch?.(batch, { records: records.length, ops: ops.length });
+    return batch;
+  }
+}
+
+function hasSkippedAncestor(node: Node, root: Element): boolean {
+  let current = node.parentNode;
+  while (current && current !== root) {
+    if (!isMirrorable(current)) return true;
+    current = current.parentNode;
+  }
+  return false;
+}

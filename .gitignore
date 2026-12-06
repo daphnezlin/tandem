@@ -1,0 +1,8 @@
+node_modules
+dist
+.output
+.wxt
+bench/results
+test-results
+*.log
+.DS_Store

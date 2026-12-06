@@ -1,0 +1,11 @@
+{
+  "name": "tandem",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "pnpm -r test",
+    "typecheck": "pnpm -r typecheck",
+    "bench": "pnpm --filter @tandem/bench bench --"
+  },
+  "packageManager": "pnpm@10.28.0"
+}
