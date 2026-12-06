@@ -143,7 +143,7 @@ async function measure(url: string): Promise<Result> {
     if (proxy) {
       await viewer.route("**/*", async (route) => {
         const request = route.request();
-        if (request.url().startsWith("data:") || request.url().startsWith("about:")) return route.continue();
+        if (request.resourceType() !== "font") return route.continue();
         try {
           const response = await context.request.fetch(request, { maxRedirects: 5, timeout: 15_000 });
           const headers: Record<string, string> = { ...response.headers(), "access-control-allow-origin": "*" };

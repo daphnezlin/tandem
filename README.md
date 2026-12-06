@@ -30,7 +30,7 @@ pnpm bench
 pnpm bench --sites my-sites.txt --seconds 20
 ```
 
-For every site in `bench/sites.txt` it loads the page, starts recording, scrolls for a while, rebuilds the page in a second tab from the snapshot and the recorded batches, and compares screenshots. Media is paused and animations are frozen on both sides before the screenshots so timing doesn't count as a difference. The viewer loads assets through a proxy that adds CORS headers (turn it off with `--no-proxy`), which stands in for the asset proxy the extension will have, since fonts and some images refuse to load from another origin. It reports visual fidelity, snapshot time and size, mutation records vs emitted ops, and bandwidth per minute. Results go to `bench/results/`.
+For every site in `bench/sites.txt` it loads the page, starts recording, scrolls for a while, rebuilds the page in a second tab from the snapshot and the recorded batches, and compares screenshots. Media is paused and animations are frozen on both sides before the screenshots so timing doesn't count as a difference. The viewer loads fonts through a proxy that adds CORS headers (turn it off with `--no-proxy`), which stands in for the asset proxy the extension will have, since fonts and some images refuse to load from another origin. It reports visual fidelity, snapshot time and size, mutation records vs emitted ops, and bandwidth per minute. Results go to `bench/results/`.
 
 ## Layout
 

@@ -155,7 +155,8 @@ function applyProps(el: Element, props: FormProps): void {
   } else if (el.tagName === "VIDEO" || el.tagName === "AUDIO") {
     const media = el as HTMLMediaElement;
     media.muted = true;
-    if (props.currentTime !== undefined && Math.abs(media.currentTime - props.currentTime) > 0.25) {
+    const tolerance = props.paused ? 0.001 : 0.25;
+    if (props.currentTime !== undefined && Math.abs(media.currentTime - props.currentTime) > tolerance) {
       media.currentTime = props.currentTime;
     }
     if (props.paused === true) media.pause();
