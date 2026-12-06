@@ -121,7 +121,18 @@ export function readProps(el: Element, options: SerializeOptions): FormProps | u
     return { value: masked ? mask(area.value) : area.value };
   }
   if (el.tagName === "SELECT") return { selectedIndex: (el as HTMLSelectElement).selectedIndex };
+  if (el.tagName === "VIDEO" || el.tagName === "AUDIO") {
+    const media = el as HTMLMediaElement;
+    return { currentTime: media.currentTime, paused: media.paused };
+  }
   return undefined;
+}
+
+export function scriptedCss(el: Element, base: string): string | undefined {
+  if (el.tagName !== "STYLE" || el.textContent?.trim()) return undefined;
+  const sheet = (el as HTMLStyleElement).sheet;
+  if (!sheet || sheet.cssRules.length === 0) return undefined;
+  return Array.from(sheet.cssRules, (rule) => rewriteCssUrls(rule.cssText, base)).join("\n");
 }
 
 export function serializeNode(
@@ -157,5 +168,7 @@ export function serializeNode(
   }
   const props = readProps(el, options);
   if (props) out.props = props;
+  const css = scriptedCss(el, base);
+  if (css !== undefined) out.css = css;
   return out;
 }

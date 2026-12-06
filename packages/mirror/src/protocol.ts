@@ -4,6 +4,8 @@ export interface FormProps {
   value?: string;
   checked?: boolean;
   selectedIndex?: number;
+  currentTime?: number;
+  paused?: boolean;
 }
 
 export interface ElementNode {
@@ -14,6 +16,7 @@ export interface ElementNode {
   attrs: Record<string, string>;
   children: SerializedNode[];
   props?: FormProps;
+  css?: string;
 }
 
 export interface TextNode {
@@ -41,7 +44,9 @@ export type Op =
   | { k: "remove"; id: NodeId }
   | { k: "attr"; id: NodeId; name: string; value: string | null }
   | { k: "text"; id: NodeId; text: string }
-  | { k: "prop"; id: NodeId; props: FormProps };
+  | { k: "prop"; id: NodeId; props: FormProps }
+  | { k: "cssInsert"; id: NodeId; index: number; rule: string }
+  | { k: "cssDelete"; id: NodeId; index: number };
 
 export interface Batch {
   seq: number;

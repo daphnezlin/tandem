@@ -78,6 +78,24 @@ export class Mirror {
         node.data = op.text;
         return;
       }
+      case "cssInsert": {
+        const sheet = (this.nodes.get(op.id) as HTMLStyleElement | undefined)?.sheet;
+        if (!sheet) {
+          this.missing++;
+          return;
+        }
+        try {
+          sheet.insertRule(op.rule, Math.min(op.index, sheet.cssRules.length));
+        } catch {
+          sheet.insertRule("x-skipped{}", Math.min(op.index, sheet.cssRules.length));
+        }
+        return;
+      }
+      case "cssDelete": {
+        const sheet = (this.nodes.get(op.id) as HTMLStyleElement | undefined)?.sheet;
+        if (sheet && op.index < sheet.cssRules.length) sheet.deleteRule(op.index);
+        return;
+      }
       case "prop": {
         const el = this.nodes.get(op.id) as Element | undefined;
         if (el) applyProps(el, op.props);
@@ -97,6 +115,7 @@ export class Mirror {
       const el = this.doc.createElementNS(node.ns ?? HTML_NS, node.tag);
       for (const [name, value] of Object.entries(node.attrs)) safeSetAttribute(el, name, value);
       for (const child of node.children) el.appendChild(this.build(child));
+      if (node.css !== undefined) el.textContent = node.css;
       if (node.props) applyProps(el, node.props);
       out = el;
     }
@@ -133,5 +152,14 @@ function applyProps(el: Element, props: FormProps): void {
     if (props.checked !== undefined && el.tagName === "INPUT") field.checked = props.checked;
   } else if (el.tagName === "SELECT" && props.selectedIndex !== undefined) {
     (el as HTMLSelectElement).selectedIndex = props.selectedIndex;
+  } else if (el.tagName === "VIDEO" || el.tagName === "AUDIO") {
+    const media = el as HTMLMediaElement;
+    media.muted = true;
+    const tolerance = props.paused ? 0.001 : 0.25;
+    if (props.currentTime !== undefined && Math.abs(media.currentTime - props.currentTime) > tolerance) {
+      media.currentTime = props.currentTime;
+    }
+    if (props.paused === true) media.pause();
+    else if (props.paused === false) media.play().catch(() => {});
   }
 }
