@@ -1,4 +1,4 @@
-import type { ElementNode, FormProps, NodeId, SerializedNode } from "./protocol.ts";
+import type { ElementNode, FormProps, NodeId, SerializedNode, ShadowNode, SheetDef } from "./protocol.ts";
 
 const HTML_NS = "http://www.w3.org/1999/xhtml";
 const SKIPPED_TAGS = new Set(["SCRIPT", "NOSCRIPT", "TEMPLATE"]);
@@ -8,6 +8,30 @@ const CSS_URL = /url\(\s*(['"]?)(.*?)\1\s*\)/g;
 export class NodeRegistry {
   private ids = new WeakMap<Node, NodeId>();
   private next = 1;
+  private sheetIds = new WeakMap<CSSStyleSheet, number>();
+  private nextSheet = 1;
+  private newSheets: SheetDef[] = [];
+
+  sheetId(sheet: CSSStyleSheet, base: string): number {
+    let id = this.sheetIds.get(sheet);
+    if (id !== undefined) return id;
+    id = this.nextSheet++;
+    this.sheetIds.set(sheet, id);
+    let css = "";
+    try {
+      css = Array.from(sheet.cssRules, (rule) => rewriteCssUrls(rule.cssText, base)).join("\n");
+    } catch {
+      css = "";
+    }
+    this.newSheets.push({ id, css });
+    return id;
+  }
+
+  takeNewSheets(): SheetDef[] {
+    const sheets = this.newSheets;
+    this.newSheets = [];
+    return sheets;
+  }
 
   get(node: Node): NodeId | undefined {
     return this.ids.get(node);
@@ -26,6 +50,7 @@ export class NodeRegistry {
 
 export interface SerializeOptions {
   isMasked?: (el: Element) => boolean;
+  onShadowRoot?: (root: ShadowRoot) => void;
 }
 
 export function defaultIsMasked(el: Element): boolean {
@@ -170,5 +195,45 @@ export function serializeNode(
   if (props) out.props = props;
   const css = scriptedCss(el, base);
   if (css !== undefined) out.css = css;
+  if (el.shadowRoot) out.shadow = serializeShadow(el.shadowRoot, registry, options, visited);
   return out;
+}
+
+export function adoptedIds(root: DocumentOrShadowRoot, registry: NodeRegistry, base: string): number[] {
+  return Array.from(root.adoptedStyleSheets ?? [], (sheet) => registry.sheetId(sheet, base));
+}
+
+export function serializeShadow(
+  root: ShadowRoot,
+  registry: NodeRegistry,
+  options: SerializeOptions = {},
+  visited?: WeakSet<Node>,
+): ShadowNode {
+  const base = root.host.ownerDocument.baseURI;
+  const id = registry.assign(root);
+  visited?.add(root);
+  const children: SerializedNode[] = [];
+  for (const child of Array.from(root.childNodes)) {
+    const serialized = serializeNode(child, registry, options, visited);
+    if (serialized) children.push(serialized);
+  }
+  const out: ShadowNode = { id, children };
+  const adopted = adoptedIds(root, registry, base);
+  if (adopted.length) out.adopted = adopted;
+  options.onShadowRoot?.(root);
+  return out;
+}
+
+export function composedParent(node: Node): Node | null {
+  if (node.parentNode) return node.parentNode;
+  return node.nodeType === Node.DOCUMENT_FRAGMENT_NODE && "host" in node ? (node as ShadowRoot).host : null;
+}
+
+export function composedContains(ancestor: Node, node: Node): boolean {
+  let current: Node | null = node;
+  while (current) {
+    if (current === ancestor) return true;
+    current = composedParent(current);
+  }
+  return false;
 }

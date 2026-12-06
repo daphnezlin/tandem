@@ -1,9 +1,10 @@
-import type { Batch, FormProps, NodeId, Op, SerializedNode, Snapshot } from "./protocol.ts";
+import type { Batch, FormProps, NodeId, Op, SerializedNode, ShadowNode, SheetDef, Snapshot } from "./protocol.ts";
 
 const HTML_NS = "http://www.w3.org/1999/xhtml";
 
 export class Mirror {
   private nodes = new Map<NodeId, Node>();
+  private sheets = new Map<number, CSSStyleSheet>();
   private lastSeq = 0;
   missing = 0;
 
@@ -22,11 +23,14 @@ export class Mirror {
 
   applySnapshot(snapshot: Snapshot): void {
     this.nodes.clear();
+    this.sheets.clear();
     this.lastSeq = 0;
+    this.defineSheets(snapshot.sheets ?? []);
     const root = this.build(snapshot.root);
     const old = this.doc.documentElement;
     if (old) this.doc.replaceChild(root, old);
     else this.doc.appendChild(root);
+    this.doc.adoptedStyleSheets = this.sheetList(snapshot.adopted ?? []);
   }
 
   applyBatch(batch: Batch): boolean {
@@ -96,6 +100,21 @@ export class Mirror {
         if (sheet && op.index < sheet.cssRules.length) sheet.deleteRule(op.index);
         return;
       }
+      case "sheets":
+        this.defineSheets(op.sheets);
+        return;
+      case "shadow": {
+        const host = this.nodes.get(op.host) as Element | undefined;
+        if (host) this.attachShadow(host, op.node);
+        else this.missing++;
+        return;
+      }
+      case "adopted": {
+        const target = op.id === null ? this.doc : (this.nodes.get(op.id) as ShadowRoot | undefined);
+        if (target) target.adoptedStyleSheets = this.sheetList(op.sheets);
+        else this.missing++;
+        return;
+      }
       case "prop": {
         const el = this.nodes.get(op.id) as Element | undefined;
         if (el) applyProps(el, op.props);
@@ -116,6 +135,7 @@ export class Mirror {
       for (const [name, value] of Object.entries(node.attrs)) safeSetAttribute(el, name, value);
       for (const child of node.children) el.appendChild(this.build(child));
       if (node.css !== undefined) el.textContent = node.css;
+      if (node.shadow) this.attachShadow(el, node.shadow);
       if (node.props) applyProps(el, node.props);
       out = el;
     }
@@ -124,10 +144,46 @@ export class Mirror {
     return out;
   }
 
+  private attachShadow(host: Element, shadow: ShadowNode): void {
+    let root: ShadowRoot;
+    try {
+      root = host.shadowRoot ?? host.attachShadow({ mode: "open" });
+    } catch {
+      this.missing++;
+      return;
+    }
+    root.replaceChildren(...shadow.children.map((child) => this.build(child)));
+    if (shadow.adopted) root.adoptedStyleSheets = this.sheetList(shadow.adopted);
+    this.nodes.set(shadow.id, root);
+    idOf.set(root, shadow.id);
+  }
+
+  private defineSheets(defs: SheetDef[]): void {
+    const SheetClass = (this.doc.defaultView as (Window & typeof globalThis) | null)?.CSSStyleSheet ?? CSSStyleSheet;
+    for (const def of defs) {
+      const sheet = new SheetClass();
+      try {
+        sheet.replaceSync(def.css);
+      } catch {
+        continue;
+      }
+      this.sheets.set(def.id, sheet);
+    }
+  }
+
+  private sheetList(ids: number[]): CSSStyleSheet[] {
+    return ids.flatMap((id) => {
+      const sheet = this.sheets.get(id);
+      return sheet ? [sheet] : [];
+    });
+  }
+
   private unregister(node: Node): void {
     const id = idOf.get(node);
     if (id !== undefined && this.nodes.get(id) === node) this.nodes.delete(id);
     node.childNodes.forEach((child) => this.unregister(child));
+    const shadow = (node as Element).shadowRoot;
+    if (shadow) this.unregister(shadow);
   }
 }
 
