@@ -8,6 +8,17 @@ export interface FormProps {
   paused?: boolean;
 }
 
+export interface ShadowNode {
+  id: NodeId;
+  children: SerializedNode[];
+  adopted?: number[];
+}
+
+export interface SheetDef {
+  id: number;
+  css: string;
+}
+
 export interface ElementNode {
   id: NodeId;
   t: "el";
@@ -17,6 +28,7 @@ export interface ElementNode {
   children: SerializedNode[];
   props?: FormProps;
   css?: string;
+  shadow?: ShadowNode;
 }
 
 export interface TextNode {
@@ -36,6 +48,8 @@ export type SerializedNode = ElementNode | TextNode | CommentNode;
 export interface Snapshot {
   url: string;
   root: ElementNode;
+  sheets?: SheetDef[];
+  adopted?: number[];
   viewport: { width: number; height: number };
 }
 
@@ -46,7 +60,10 @@ export type Op =
   | { k: "text"; id: NodeId; text: string }
   | { k: "prop"; id: NodeId; props: FormProps }
   | { k: "cssInsert"; id: NodeId; index: number; rule: string }
-  | { k: "cssDelete"; id: NodeId; index: number };
+  | { k: "cssDelete"; id: NodeId; index: number }
+  | { k: "sheets"; sheets: SheetDef[] }
+  | { k: "shadow"; host: NodeId; node: ShadowNode }
+  | { k: "adopted"; id: NodeId | null; sheets: number[] };
 
 export interface Batch {
   seq: number;

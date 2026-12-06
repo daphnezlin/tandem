@@ -1,7 +1,7 @@
 import { isMirrorable, readAttrs, readText } from "./serialize.ts";
 
 export type Shape =
-  | { tag: string; attrs: [string, string][]; children: Shape[] }
+  | { tag: string; attrs: [string, string][]; children: Shape[]; shadow?: Shape[] }
   | { text: string }
   | { comment: string };
 
@@ -16,5 +16,12 @@ export function shapeOf(node: Node, base = node.ownerDocument?.baseURI ?? ""): S
     const shape = shapeOf(child, base);
     if (shape) children.push(shape);
   }
-  return { tag: el.localName, attrs, children };
+  const out: Shape = { tag: el.localName, attrs, children };
+  if (el.shadowRoot) {
+    out.shadow = Array.from(el.shadowRoot.childNodes).flatMap((child) => {
+      const shape = shapeOf(child, base);
+      return shape ? [shape] : [];
+    });
+  }
+  return out;
 }

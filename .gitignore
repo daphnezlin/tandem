@@ -6,3 +6,4 @@ bench/results
 test-results
 *.log
 .DS_Store
+.vitest

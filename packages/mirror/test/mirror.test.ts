@@ -141,3 +141,44 @@ describe("media", () => {
     expect((viewer.getElementById("v") as HTMLVideoElement).muted).toBe(true);
   });
 });
+
+describe("shadow dom", () => {
+  it("copies open shadow roots and their adopted styles", async () => {
+    const { host, viewer, same } = await (async () => {
+      const { frame } = await import("./helpers.ts");
+      const { ChangeRecorder, Mirror, shapeOf } = await import("../src/index.ts");
+      const host = await frame(`<html><body><x-card id="c"><span>light</span></x-card></body></html>`);
+      const card = host.getElementById("c")!;
+      const root = card.attachShadow({ mode: "open" });
+      root.innerHTML = `<h2>title</h2><slot></slot>`;
+      const HostSheet = (host.defaultView as Window & typeof globalThis).CSSStyleSheet;
+      const sheet = new HostSheet();
+      sheet.replaceSync("h2 { color: rgb(255, 0, 0); }");
+      root.adoptedStyleSheets = [sheet];
+      const viewer = await frame("<html><body></body></html>", true);
+      const recorder = new ChangeRecorder(host, { schedule: () => {} });
+      new Mirror(viewer).applySnapshot(recorder.start());
+      const same = () =>
+        JSON.stringify(shapeOf(host.documentElement)) === JSON.stringify(shapeOf(viewer.documentElement));
+      return { host, viewer, same };
+    })();
+    expect(same()).toBe(true);
+    const h2 = viewer.getElementById("c")!.shadowRoot!.querySelector("h2")!;
+    expect(viewer.defaultView!.getComputedStyle(h2).color).toBe("rgb(255, 0, 0)");
+    expect(host.getElementById("c")).toBeTruthy();
+  });
+
+  it("streams changes inside shadow roots and roots attached later", async () => {
+    const { host, viewer, sync, same } = await pair(`<html><body><div id="a"></div><div id="b"></div></body></html>`);
+    const a = host.getElementById("a")!.attachShadow({ mode: "open" });
+    a.innerHTML = "<p>one</p>";
+    sync();
+    expect(same()).toBe(true);
+    a.querySelector("p")!.textContent = "two";
+    a.appendChild(host.createElement("b"));
+    host.getElementById("b")!.attachShadow({ mode: "open" }).innerHTML = "<i>late</i>";
+    sync();
+    expect(same()).toBe(true);
+    expect(viewer.getElementById("b")!.shadowRoot!.textContent).toBe("late");
+  });
+});

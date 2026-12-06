@@ -17,6 +17,7 @@ const sitesFile = flag("sites", here("./sites.txt"));
 const activitySeconds = Number(flag("seconds", "10"));
 const headed = args.includes("--headed");
 const proxy = !args.includes("--no-proxy");
+const runs = Number(flag("runs", "3"));
 const viewport = { width: 1280, height: 800 };
 
 const sites = readFileSync(sitesFile, "utf8")
@@ -54,6 +55,7 @@ interface Result {
   opsGzipKBPerMin?: number;
   missing?: number;
   fidelity?: number;
+  fidelityRange?: [number, number];
 }
 
 interface Features {
@@ -246,14 +248,23 @@ function median(values: number[]) {
   return sorted.length % 2 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
 }
 
+async function measureMedian(url: string): Promise<Result> {
+  const attempts: Result[] = [];
+  for (let i = 0; i < runs; i++) attempts.push(await measure(url));
+  const good = attempts.filter((r) => r.ok && !r.blocked).sort((a, b) => a.fidelity! - b.fidelity!);
+  if (good.length === 0) return attempts[attempts.length - 1]!;
+  const mid = good[Math.floor(good.length / 2)]!;
+  return { ...mid, fidelityRange: [good[0]!.fidelity!, good[good.length - 1]!.fidelity!] };
+}
+
 const results: Result[] = [];
 for (const url of sites) {
   process.stdout.write(`${url} ... `);
-  const r = await measure(url);
+  const r = await measureMedian(url);
   results.push(r);
   if (!r.ok) console.log(`failed: ${r.error}`);
   else if (r.blocked) console.log(`blocked (only ${r.nodes} elements, probably a bot check)`);
-  else console.log(`${r.fidelity}% fidelity, ${r.serializeMs} ms snapshot`);
+  else console.log(`${r.fidelity}% fidelity (range ${r.fidelityRange![0]} to ${r.fidelityRange![1]}), ${r.serializeMs} ms snapshot`);
 }
 await browser.close();
 
@@ -263,6 +274,8 @@ const summary = {
   measured: ok.length,
   blocked: results.filter((r) => r.blocked).length,
   failed: results.filter((r) => !r.ok).length,
+  runsPerSite: runs,
+  meanFidelity: round(ok.reduce((n, r) => n + r.fidelity!, 0) / ok.length),
   medianFidelity: median(ok.map((r) => r.fidelity!)),
   sitesAbove95: ok.filter((r) => r.fidelity! >= 95).length,
   medianSerializeMs: median(ok.map((r) => r.serializeMs!)),
