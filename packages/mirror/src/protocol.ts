@@ -50,5 +50,6 @@ export interface Batch {
 
 export interface BatchStats {
   records: number;
+  changes: number;
   ops: number;
 }

@@ -15,6 +15,7 @@ const flag = (name: string, fallback: string) => {
 };
 const sitesFile = flag("sites", here("./sites.txt"));
 const activitySeconds = Number(flag("seconds", "10"));
+const headed = args.includes("--headed");
 const viewport = { width: 1280, height: 800 };
 
 const sites = readFileSync(sitesFile, "utf8")
@@ -40,8 +41,13 @@ interface Result {
   serializeMs?: number;
   snapshotKB?: number;
   snapshotGzipKB?: number;
+  blocked?: boolean;
   records?: number;
+  changes?: number;
   ops?: number;
+  features?: Features;
+  fontsHost?: number;
+  fontsViewer?: number;
   batches?: number;
   opsKBPerMin?: number;
   opsGzipKBPerMin?: number;
@@ -49,16 +55,32 @@ interface Result {
   fidelity?: number;
 }
 
+interface Features {
+  canvas: number;
+  iframes: number;
+  video: number;
+  shadowRoots: number;
+  scriptStyles: number;
+}
+
 const browser = await chromium.launch({
+  headless: !headed,
   executablePath: process.env.CHROME_PATH || undefined,
 });
+const probe = await browser.newPage();
+const userAgent = (await probe.evaluate(() => navigator.userAgent)).replace("HeadlessChrome", "Chrome");
+await probe.close();
+
+const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+const outDir = here(`./results/${stamp}`);
+mkdirSync(outDir, { recursive: true });
 
 async function inject(page: Page) {
   await page.addScriptTag({ content: `globalThis.__name ??= (f) => f;\n${library}` });
 }
 
 async function measure(url: string): Promise<Result> {
-  const context = await browser.newContext({ viewport, bypassCSP: true });
+  const context = await browser.newContext({ viewport, bypassCSP: true, userAgent });
   try {
     const host = await context.newPage();
     await host.goto(url, { waitUntil: "load", timeout: 45_000 });
@@ -90,6 +112,23 @@ async function measure(url: string): Promise<Result> {
     await host.evaluate(() => window.scrollTo(0, 0));
     await host.waitForTimeout(800);
 
+    const features = await host.evaluate(() => {
+      const all = Array.from(document.querySelectorAll("*"));
+      const scriptStyles =
+        Array.from(document.querySelectorAll("style")).filter(
+          (s) => !s.textContent?.trim() && (s.sheet?.cssRules.length ?? 0) > 0,
+        ).length + document.adoptedStyleSheets.length;
+      return {
+        canvas: document.querySelectorAll("canvas").length,
+        iframes: document.querySelectorAll("iframe").length,
+        video: document.querySelectorAll("video").length,
+        shadowRoots: all.filter((el) => el.shadowRoot).length,
+        scriptStyles,
+      };
+    });
+    const loadedFonts = () => Array.from(document.fonts).filter((f) => f.status === "loaded").length;
+    const fontsHost = await host.evaluate(loadedFonts);
+
     const { batches, stats } = await host.evaluate(() => {
       const w = window as any;
       w.__recorder.flush();
@@ -112,11 +151,20 @@ async function measure(url: string): Promise<Result> {
     await viewer.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => {});
     await viewer.waitForTimeout(1500);
 
+    const fontsViewer = await viewer.evaluate(loadedFonts);
     const [a, b] = await Promise.all([host.screenshot(), viewer.screenshot()]);
     const imgA = PNG.sync.read(a);
     const imgB = PNG.sync.read(b);
-    const diff = pixelmatch(imgA.data, imgB.data, null, imgA.width, imgA.height, { threshold: 0.1 });
+    const out = new PNG({ width: imgA.width, height: imgA.height });
+    const diff = pixelmatch(imgA.data, imgB.data, out.data, imgA.width, imgA.height, { threshold: 0.1 });
     const fidelity = 1 - diff / (imgA.width * imgA.height);
+    const blocked = started.nodes < 150;
+    if (fidelity < 0.95 && !blocked) {
+      const slug = new URL(url).hostname.replace(/^www\./, "");
+      writeFileSync(`${outDir}/${slug}-host.png`, a);
+      writeFileSync(`${outDir}/${slug}-viewer.png`, b);
+      writeFileSync(`${outDir}/${slug}-diff.png`, PNG.sync.write(out));
+    }
 
     const snapshotJson = JSON.stringify(started.snapshot);
     const opsJson = JSON.stringify(batches);
@@ -125,10 +173,15 @@ async function measure(url: string): Promise<Result> {
       url,
       ok: true,
       nodes: started.nodes,
+      blocked,
+      features,
+      fontsHost,
+      fontsViewer,
       serializeMs: round(started.ms),
       snapshotKB: kb(snapshotJson.length),
       snapshotGzipKB: kb(gzipSync(snapshotJson).length),
       records: stats.reduce((n, s) => n + s.records, 0),
+      changes: stats.reduce((n, s) => n + s.changes, 0),
       ops: stats.reduce((n, s) => n + s.ops, 0),
       batches: batches.length,
       opsKBPerMin: round(kb(opsJson.length) / minutes),
@@ -162,33 +215,36 @@ for (const url of sites) {
   process.stdout.write(`${url} ... `);
   const r = await measure(url);
   results.push(r);
-  console.log(r.ok ? `${r.fidelity}% fidelity, ${r.serializeMs} ms snapshot` : `failed: ${r.error}`);
+  if (!r.ok) console.log(`failed: ${r.error}`);
+  else if (r.blocked) console.log(`blocked (only ${r.nodes} elements, probably a bot check)`);
+  else console.log(`${r.fidelity}% fidelity, ${r.serializeMs} ms snapshot`);
 }
 await browser.close();
 
-const ok = results.filter((r) => r.ok);
+const ok = results.filter((r) => r.ok && !r.blocked);
 const summary = {
   sites: results.length,
   measured: ok.length,
+  blocked: results.filter((r) => r.blocked).length,
+  failed: results.filter((r) => !r.ok).length,
   medianFidelity: median(ok.map((r) => r.fidelity!)),
   sitesAbove95: ok.filter((r) => r.fidelity! >= 95).length,
   medianSerializeMs: median(ok.map((r) => r.serializeMs!)),
   medianSnapshotGzipKB: median(ok.map((r) => r.snapshotGzipKB!)),
-  totalRecords: ok.reduce((n, r) => n + r.records!, 0),
+  totalChanges: ok.reduce((n, r) => n + r.changes!, 0),
   totalOps: ok.reduce((n, r) => n + r.ops!, 0),
   medianOpsGzipKBPerMin: median(ok.map((r) => r.opsGzipKBPerMin!)),
   totalMissing: ok.reduce((n, r) => n + r.missing!, 0),
 };
 
-mkdirSync(here("./results"), { recursive: true });
-const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-writeFileSync(here(`./results/${stamp}.json`), JSON.stringify({ summary, results }, null, 2));
+writeFileSync(`${outDir}/results.json`, JSON.stringify({ summary, results }, null, 2));
 
-console.log("\nurl | fidelity % | snapshot ms | snapshot gzip KB | records -> ops | ops gzip KB/min");
+console.log("\nurl | fidelity % | snapshot ms | gzip KB | changes -> ops | KB/min | fonts host/viewer | canvas iframe video shadow jsStyles");
 for (const r of ok) {
+  const f = r.features!;
   console.log(
-    `${r.url} | ${r.fidelity} | ${r.serializeMs} | ${r.snapshotGzipKB} | ${r.records} -> ${r.ops} | ${r.opsGzipKBPerMin}`,
+    `${r.url} | ${r.fidelity} | ${r.serializeMs} | ${r.snapshotGzipKB} | ${r.changes} -> ${r.ops} | ${r.opsGzipKBPerMin} | ${r.fontsHost}/${r.fontsViewer} | ${f.canvas} ${f.iframes} ${f.video} ${f.shadowRoots} ${f.scriptStyles}`,
   );
 }
 console.log("\nsummary", summary);
-console.log(`saved results/${stamp}.json`);
+console.log(`saved results/${stamp}/ (screenshots for sites under 95%)`);

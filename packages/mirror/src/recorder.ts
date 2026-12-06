@@ -104,8 +104,10 @@ export class ChangeRecorder {
     const removed = new Set<Node>();
     const attrChanges = new Map<Element, Set<string>>();
     const textChanges = new Set<Node>();
+    let changes = this.dirtyProps.size;
 
     for (const record of records) {
+      changes += record.type === "childList" ? record.addedNodes.length + record.removedNodes.length : 1;
       if (record.type === "childList") {
         record.removedNodes.forEach((n) => removed.add(n));
         record.addedNodes.forEach((n) => added.add(n));
@@ -198,7 +200,7 @@ export class ChangeRecorder {
 
     if (ops.length === 0) return null;
     const batch: Batch = { seq: ++this.seq, ops };
-    this.options.onBatch?.(batch, { records: records.length, ops: ops.length });
+    this.options.onBatch?.(batch, { records: records.length, changes, ops: ops.length });
     return batch;
   }
 }
