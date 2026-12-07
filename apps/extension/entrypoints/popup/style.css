@@ -1,0 +1,31 @@
+body {
+  width: 220px;
+  margin: 0;
+  padding: 14px;
+  font: 14px system-ui, sans-serif;
+}
+
+p {
+  margin: 0 0 10px;
+  color: #555;
+}
+
+button {
+  width: 100%;
+  padding: 8px;
+  border: 0;
+  border-radius: 6px;
+  background: #2f6fed;
+  color: white;
+  font: inherit;
+  cursor: pointer;
+}
+
+button.stop {
+  background: #d93a3a;
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

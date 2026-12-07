@@ -90,16 +90,35 @@ export function rewriteCssUrls(css: string, base: string): string {
   });
 }
 
-function rewriteSrcset(value: string, base: string): string {
-  return value
-    .split(",")
-    .map((candidate) => {
-      const parts = candidate.trim().split(/\s+/);
-      const url = parts.shift();
-      if (!url) return candidate;
-      return [absolutize(url, base), ...parts].join(" ");
-    })
-    .join(", ");
+export function rewriteSrcset(value: string, base: string): string {
+  const candidates: string[] = [];
+  let i = 0;
+  while (i < value.length) {
+    while (i < value.length && /[\s,]/.test(value[i]!)) i++;
+    if (i >= value.length) break;
+    const start = i;
+    while (i < value.length && !/\s/.test(value[i]!)) i++;
+    let url = value.slice(start, i);
+    let descriptor = "";
+    if (url.endsWith(",")) {
+      url = url.replace(/,+$/, "");
+    } else {
+      const from = i;
+      let depth = 0;
+      while (i < value.length) {
+        const c = value[i]!;
+        if (c === "(") depth++;
+        else if (c === ")") depth = Math.max(0, depth - 1);
+        else if (c === "," && depth === 0) break;
+        i++;
+      }
+      descriptor = value.slice(from, i).trim();
+      i++;
+    }
+    const absolute = absolutize(url, base);
+    candidates.push(descriptor ? `${absolute} ${descriptor}` : absolute);
+  }
+  return candidates.join(", ");
 }
 
 export function rewriteAttr(name: string, value: string, base: string): string | null {

@@ -1,0 +1,54 @@
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+  background: #1e1f22;
+  font: 13px system-ui, sans-serif;
+  color: #ddd;
+}
+
+header {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 8px 12px;
+  background: #2b2d31;
+}
+
+#status {
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: #444;
+  white-space: nowrap;
+}
+
+#status.live {
+  background: #1f8f4e;
+}
+
+#url {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #aaa;
+}
+
+#stage {
+  flex: 1;
+  overflow: hidden;
+  position: relative;
+}
+
+#frame {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border: 0;
+  background: white;
+  transform-origin: top left;
+}

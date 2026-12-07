@@ -182,3 +182,46 @@ describe("shadow dom", () => {
     expect(viewer.getElementById("b")!.shadowRoot!.textContent).toBe("late");
   });
 });
+
+describe("event-based hooks for extension content scripts", () => {
+  it("streams css rules, shadow roots and adopted sheets through dispatched events", async () => {
+    const { frame } = await import("./helpers.ts");
+    const { ChangeRecorder, Mirror, shapeOf, installDispatchingHooks } = await import("../src/index.ts");
+    const host = await frame(`<html><head><style></style></head><body><div id="h"></div></body></html>`);
+    const win = host.defaultView as Window & typeof globalThis;
+    installDispatchingHooks(win);
+    const viewer = await frame("<html><body></body></html>", true);
+    const recorder = new ChangeRecorder(host, { schedule: () => {}, hooks: "events" });
+    const mirror = new Mirror(viewer);
+    mirror.applySnapshot(recorder.start());
+
+    host.querySelector("style")!.sheet!.insertRule(".x { color: red; }");
+    const root = host.getElementById("h")!.attachShadow({ mode: "open" });
+    root.innerHTML = "<b>inside</b>";
+    const sheet = new win.CSSStyleSheet();
+    sheet.replaceSync("b { color: rgb(0, 128, 0); }");
+    root.adoptedStyleSheets = [sheet];
+    mirror.applyBatch(recorder.flush()!);
+
+    expect(JSON.stringify(shapeOf(viewer.documentElement))).toBe(JSON.stringify(shapeOf(host.documentElement)));
+    expect(viewer.querySelector("style")!.sheet!.cssRules.length).toBe(1);
+    const b = viewer.getElementById("h")!.shadowRoot!.querySelector("b")!;
+    expect(viewer.defaultView!.getComputedStyle(b).color).toBe("rgb(0, 128, 0)");
+
+    recorder.stop();
+    host.querySelector("style")!.sheet!.insertRule(".y { color: blue; }");
+    expect(recorder.flush()).toBeNull();
+  });
+});
+
+describe("srcset", () => {
+  it("keeps commas that are part of a url", async () => {
+    const { rewriteSrcset } = await import("../src/index.ts");
+    const base = "https://www.amazon.ca/";
+    expect(rewriteSrcset("/i/a._CR0,0,200,200_.jpg 1x, /i/a._CR0,0,400,400_.jpg 2x", base)).toBe(
+      "https://www.amazon.ca/i/a._CR0,0,200,200_.jpg 1x, https://www.amazon.ca/i/a._CR0,0,400,400_.jpg 2x",
+    );
+    expect(rewriteSrcset("a.jpg 1x,b.jpg 2x", base)).toBe("https://www.amazon.ca/a.jpg 1x, https://www.amazon.ca/b.jpg 2x");
+    expect(rewriteSrcset("data:image/png;base64,AAAA 1x", base)).toBe("data:image/png;base64,AAAA 1x");
+  });
+});

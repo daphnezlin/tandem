@@ -1,3 +1,4 @@
+import { CONTROL_EVENT, HOOK_EVENT, installPageHooks, type HookEvent } from "./hooks.ts";
 import type { Batch, BatchStats, ElementNode, Op, Snapshot } from "./protocol.ts";
 import {
   NodeRegistry,
@@ -15,6 +16,7 @@ import {
 } from "./serialize.ts";
 
 export interface RecorderOptions extends SerializeOptions {
+  hooks?: "patch" | "events";
   onBatch?: (batch: Batch, stats: BatchStats) => void;
   schedule?: (flush: () => void) => void;
 }
@@ -61,7 +63,12 @@ export class ChangeRecorder {
   start(): Snapshot {
     const root = this.doc.documentElement;
     this.root = root;
-    watchPage(this.doc).add(this);
+    if (this.options.hooks === "events") {
+      this.doc.addEventListener(HOOK_EVENT, this.onHookEvent, true);
+      this.doc.dispatchEvent(new CustomEvent(CONTROL_EVENT, { detail: "start" }));
+    } else {
+      patchedRecorders(this.doc).add(this);
+    }
     const serialized = serializeNode(root, this.registry, this.serializeOptions) as ElementNode;
     this.observe(root);
     const adopted = adoptedIds(this.doc, this.registry, this.doc.baseURI);
@@ -80,7 +87,12 @@ export class ChangeRecorder {
   stop(): void {
     this.observer.disconnect();
     for (const type of MEDIA_EVENTS) this.doc.removeEventListener(type, this.onInput, true);
-    watchPage(this.doc).delete(this);
+    if (this.options.hooks === "events") {
+      this.doc.removeEventListener(HOOK_EVENT, this.onHookEvent, true);
+      this.doc.dispatchEvent(new CustomEvent(CONTROL_EVENT, { detail: "stop" }));
+    } else {
+      patchedRecorders(this.doc).delete(this);
+    }
     this.pendingShadows.clear();
     this.pendingAdopted.clear();
     this.cssOps = [];
@@ -100,6 +112,27 @@ export class ChangeRecorder {
     this.cssOps.push({ el, op });
     this.scheduleFlush();
   }
+
+  onHook(event: HookEvent): void {
+    if (event.kind === "cssInsert") this.onCssChange(event.target, { k: "cssInsert", index: event.index, rule: event.rule });
+    else if (event.kind === "cssDelete") this.onCssChange(event.target, { k: "cssDelete", index: event.index });
+    else if (event.kind === "shadow") this.onShadowAttached(event.target);
+    else this.onAdoptedChange(event.target);
+  }
+
+  private onHookEvent = (event: Event) => {
+    const target = event.composedPath()[0] as Node | undefined;
+    const raw = (event as CustomEvent).detail;
+    if (!target || typeof raw !== "string") return;
+    const detail = JSON.parse(raw) as { kind: string; index?: number; rule?: string };
+    if (detail.kind === "cssInsert") this.onCssChange(target as Element, { k: "cssInsert", index: detail.index!, rule: detail.rule! });
+    else if (detail.kind === "cssDelete") this.onCssChange(target as Element, { k: "cssDelete", index: detail.index! });
+    else if (detail.kind === "shadow") this.onShadowAttached(target as Element);
+    else if (detail.kind === "adoptedShadow") {
+      const root = (target as Element).shadowRoot;
+      if (root) this.onAdoptedChange(root);
+    } else if (detail.kind === "adopted") this.onAdoptedChange(this.doc);
+  };
 
   onShadowAttached(host: Element): void {
     this.pendingShadows.add(host);
@@ -284,52 +317,21 @@ export class ChangeRecorder {
 
 const MEDIA_EVENTS = ["input", "change", "play", "pause", "seeked"];
 
-const watchers = new WeakMap<Window, Set<ChangeRecorder>>();
+const recordersByWindow = new WeakMap<object, Set<ChangeRecorder>>();
 
-function watchPage(doc: Document): Set<ChangeRecorder> {
+function patchedRecorders(doc: Document): Set<ChangeRecorder> {
   const win = doc.defaultView as (Window & typeof globalThis) | null;
   if (!win) return new Set();
-  let recorders = watchers.get(win);
-  if (recorders) return recorders;
-  const active = new Set<ChangeRecorder>();
-  recorders = active;
-  watchers.set(win, active);
-  const proto = win.CSSStyleSheet.prototype;
-  const insertRule = proto.insertRule;
-  const deleteRule = proto.deleteRule;
-  const notify = (sheet: CSSStyleSheet, op: { k: "cssInsert"; index: number; rule: string } | { k: "cssDelete"; index: number }) => {
-    const owner = sheet.ownerNode;
-    if (!owner || owner.nodeType !== Node.ELEMENT_NODE || (owner as Element).tagName !== "STYLE") return;
-    for (const recorder of active) recorder.onCssChange(owner as Element, op);
-  };
-  proto.insertRule = function (this: CSSStyleSheet, rule: string, index?: number) {
-    const at = insertRule.call(this, rule, index);
-    notify(this, { k: "cssInsert", index: at, rule: this.cssRules[at]?.cssText ?? rule });
-    return at;
-  };
-  proto.deleteRule = function (this: CSSStyleSheet, index: number) {
-    deleteRule.call(this, index);
-    notify(this, { k: "cssDelete", index });
-  };
-  const attachShadow = win.Element.prototype.attachShadow;
-  win.Element.prototype.attachShadow = function (this: Element, init: ShadowRootInit) {
-    const root = attachShadow.call(this, init);
-    for (const recorder of active) recorder.onShadowAttached(this);
-    return root;
-  };
-  for (const target of [win.ShadowRoot.prototype, win.Document.prototype]) {
-    const descriptor = Object.getOwnPropertyDescriptor(target, "adoptedStyleSheets");
-    if (!descriptor?.set || !descriptor.get) continue;
-    const set = descriptor.set;
-    Object.defineProperty(target, "adoptedStyleSheets", {
-      ...descriptor,
-      set(this: Document | ShadowRoot, value: CSSStyleSheet[]) {
-        set.call(this, value);
-        for (const recorder of active) recorder.onAdoptedChange(this);
-      },
+  let recorders = recordersByWindow.get(win);
+  if (!recorders) {
+    const active = new Set<ChangeRecorder>();
+    recorders = active;
+    recordersByWindow.set(win, active);
+    installPageHooks(win, (event) => {
+      for (const recorder of active) recorder.onHook(event);
     });
   }
-  return active;
+  return recorders;
 }
 
 function hasFreshAncestor(node: Node, fresh: WeakSet<Node>): boolean {
