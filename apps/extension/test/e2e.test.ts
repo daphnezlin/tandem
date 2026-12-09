@@ -10,7 +10,10 @@ import type { WxtBrowser } from "wxt/browser";
 
 declare const chrome: WxtBrowser;
 
+const rows = Array.from({ length: 300 }, (_, i) => `<p id="r${i}" style="height:${30 + (i % 9)}px;margin:0">row ${i}</p>`).join("");
+
 const pages: Record<string, string> = {
+  "/long": `<!doctype html><html><body style="margin:0"><header style="position:sticky;top:0;height:60px;background:#eee">menu</header>${rows}</body></html>`,
   "/a": `<!doctype html><html><head><style id="s"></style></head><body><h1>Page A</h1><ul id="list"><li>one</li></ul><div id="host"></div><a id="next" href="/b">next</a></body></html>`,
   "/b": `<!doctype html><html><body><h1>Page B</h1><input id="name"></body></html>`,
   "/c": `<!doctype html><html><body style="margin:0">
@@ -277,6 +280,61 @@ describe("shared control", () => {
     await host.mouse.move(box.x + 20, box.y + 20);
     await expect.poll(() => viewer.page.locator("#cursors .cursor:not([hidden]) .name").first().textContent()).toBe("Host");
     expect(await viewer.mirror.locator("tandem-overlay").count()).toBe(0);
+    await friend.close();
+  });
+});
+
+describe("follow mode", () => {
+  const topOf = (target: Page | Frame, selector: string) => target.locator(selector).evaluate((el) => Math.round(el.getBoundingClientRect().top));
+
+  it("keeps viewers on the host's spot until they scroll on their own", async () => {
+    const host = await open("/long");
+    const link = await share(host);
+    const friend = await chromium.launch({ executablePath: process.env.CHROME_PATH });
+    const viewer = await watch(link, await friend.newContext());
+    await expect.poll(() => viewer.mirror.locator("#r0").count(), { timeout: 15_000 }).toBe(1);
+
+    await host.evaluate(() => document.getElementById("r150")!.scrollIntoView());
+    const hostTop = await topOf(host, "#r150");
+    await expect.poll(async () => Math.abs((await topOf(viewer.mirror, "#r150")) - hostTop)).toBeLessThanOrEqual(2);
+    expect(await viewer.page.locator("#follow").isVisible()).toBe(false);
+
+    await viewer.mirror.locator("#r150").hover();
+    await viewer.page.mouse.wheel(0, 400);
+    await expect.poll(() => viewer.page.locator("#follow").isVisible()).toBe(true);
+    const parked = await topOf(viewer.mirror, "#r200");
+    await host.evaluate(() => document.getElementById("r250")!.scrollIntoView());
+    await new Promise((done) => setTimeout(done, 400));
+    expect(await topOf(viewer.mirror, "#r200")).toBe(parked);
+
+    await viewer.page.locator("#follow").click();
+    const hostTopNow = await topOf(host, "#r250");
+    await expect.poll(async () => Math.abs((await topOf(viewer.mirror, "#r250")) - hostTopNow)).toBeLessThanOrEqual(2);
+    expect(await viewer.page.locator("#follow").isVisible()).toBe(false);
+    await friend.close();
+  });
+
+  it("keeps a viewer's name when they reconnect", async () => {
+    const host = await open("/c");
+    const link = await share(host);
+    const friend = await chromium.launch({ executablePath: process.env.CHROME_PATH });
+    const viewer = await watch(link, await friend.newContext());
+    await expect.poll(() => viewer.mirror.locator("#count").count(), { timeout: 15_000 }).toBe(1);
+    const names = () =>
+      host.evaluate(() =>
+        [...(document.querySelector("tandem-overlay")?.shadowRoot?.querySelectorAll(".cursor:not([hidden]) .name") ?? [])].map((el) => el.textContent),
+      );
+
+    await viewer.mirror.locator("#add").hover();
+    await expect.poll(names).toHaveLength(1);
+    const [before] = await names();
+
+    await viewer.page.reload();
+    const mirror = viewer.page.frames().find((f) => f !== viewer.page.mainFrame())!;
+    await expect.poll(() => mirror.locator("#count").count(), { timeout: 15_000 }).toBe(1);
+    await mirror.locator("#menu-button").hover();
+    await mirror.locator("#add").hover();
+    await expect.poll(names).toEqual([before]);
     await friend.close();
   });
 });

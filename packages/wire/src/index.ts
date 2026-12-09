@@ -1,4 +1,4 @@
-import type { Anchor, Batch, ControlAction, Snapshot } from "@tandem/mirror";
+import type { Anchor, Batch, ControlAction, ScrollPosition, Snapshot } from "@tandem/mirror";
 
 export type Cursor = Anchor & { peer: string; name: string; color: string };
 
@@ -11,7 +11,8 @@ export type HostMessage =
   | { type: "control"; allowed: boolean }
   | { type: "cursor"; cursor: Cursor }
   | { type: "cursor-gone"; peer: string }
-  | { type: "tap"; cursor: Cursor };
+  | { type: "tap"; cursor: Cursor }
+  | { type: "scroll"; position: ScrollPosition };
 
 export type ViewerMessage =
   | { type: "ping"; sent: number }
@@ -23,7 +24,7 @@ export type ViewerMessage =
 export type SignalFromServer =
   | { type: "hello"; iceServers: RTCIceServer[] }
   | { type: "welcome"; peer: string; host: boolean; iceServers: RTCIceServer[] }
-  | { type: "join"; peer: string }
+  | { type: "join"; peer: string; client?: string }
   | { type: "leave"; peer: string }
   | { type: "signal"; from: string; data: SignalData }
   | { type: "relay"; peer: string }
