@@ -4,6 +4,7 @@ export default defineConfig({
   test: {
     include: ["test/**/*.test.ts"],
     testTimeout: 60_000,
+    fileParallelism: false,
     hookTimeout: 120_000,
   },
 });

@@ -1,5 +1,5 @@
 body {
-  width: 220px;
+  width: 280px;
   margin: 0;
   padding: 14px;
   font: 14px system-ui, sans-serif;
@@ -28,4 +28,30 @@ button.stop {
 button:disabled {
   opacity: 0.5;
   cursor: default;
+}
+
+#link {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+#link[hidden] {
+  display: none;
+}
+
+#url {
+  flex: 1;
+  min-width: 0;
+  padding: 6px;
+  border: 1px solid #ccc;
+  border-radius: 6px;
+  font: 12px ui-monospace, monospace;
+}
+
+button.secondary {
+  width: auto;
+  background: #e8e8e8;
+  color: #222;
+  white-space: nowrap;
 }

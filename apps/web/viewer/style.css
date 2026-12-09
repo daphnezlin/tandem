@@ -52,3 +52,10 @@ header {
   background: white;
   transform-origin: top left;
 }
+
+#stats {
+  margin-left: auto;
+  color: #888;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
