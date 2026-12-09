@@ -5,7 +5,9 @@ export interface Env {
   TURN_KEY_API_TOKEN?: string;
 }
 
-type Attachment = { role: "host" } | { role: "viewer"; peer: string };
+type Attachment = { role: "host" } | { role: "viewer"; peer: string; client?: string };
+
+const CLIENT_ID = /^[A-Za-z0-9_-]{8,64}$/;
 
 const HOST_GRACE_MS = 10 * 60 * 1000;
 const MAX_VIEWERS = 20;
@@ -58,8 +60,8 @@ export class Room extends DurableObject<Env> {
       server.serializeAttachment({ role: "host" } satisfies Attachment);
       server.send(json({ type: "hello", iceServers }));
       for (const viewer of this.open("viewer")) {
-        const { peer } = viewer.deserializeAttachment() as Attachment & { role: "viewer" };
-        server.send(json({ type: "join", peer }));
+        const { peer, client: clientId } = viewer.deserializeAttachment() as Attachment & { role: "viewer" };
+        server.send(json({ type: "join", peer, client: clientId }));
         viewer.send(json({ type: "host-back" }));
       }
     } else {
@@ -72,11 +74,13 @@ export class Room extends DurableObject<Env> {
       if (this.open("viewer").length >= MAX_VIEWERS) return new Response("Room is full", { status: 429 });
       const iceServers = await this.iceServers();
       const peer = crypto.randomUUID();
+      const requested = url.searchParams.get("client") ?? "";
+      const clientId = CLIENT_ID.test(requested) ? requested : undefined;
       this.ctx.acceptWebSocket(server, ["viewer", peer]);
-      server.serializeAttachment({ role: "viewer", peer } satisfies Attachment);
+      server.serializeAttachment({ role: "viewer", peer, client: clientId } satisfies Attachment);
       const host = this.host();
       server.send(json({ type: "welcome", peer, host: Boolean(host), iceServers }));
-      host?.send(json({ type: "join", peer }));
+      host?.send(json({ type: "join", peer, client: clientId }));
     }
 
     return new Response(null, { status: 101, webSocket: client });

@@ -1,4 +1,4 @@
-import { ChangeRecorder, Controller, anchorFor, type Anchor } from "@tandem/mirror";
+import { ChangeRecorder, Controller, anchorFor, scrollPosition, type Anchor } from "@tandem/mirror";
 import { now } from "@tandem/wire";
 import type { RecorderMessage, ToRecorder } from "../src/messages.ts";
 import { Overlay } from "../src/overlay.ts";
@@ -28,6 +28,24 @@ export default defineUnlistedScript(() => {
     });
     controller = new Controller(recorder.registry);
     send({ type: "snapshot", snapshot: recorder.start(), since: now() });
+    sendScroll();
+  };
+
+  let scrollTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastScroll = 0;
+
+  const sendScroll = () => {
+    scrollTimer = undefined;
+    if (!recorder) return;
+    lastScroll = performance.now();
+    const registry = recorder.registry;
+    send({ type: "scroll", position: scrollPosition(document, (node) => registry.get(node)) });
+  };
+
+  const onScroll = () => {
+    const wait = POINTER_MS - (performance.now() - lastScroll);
+    if (wait <= 0) sendScroll();
+    else scrollTimer ??= setTimeout(sendScroll, wait);
   };
 
   let lastPointer = 0;
@@ -62,6 +80,7 @@ export default defineUnlistedScript(() => {
   };
 
   addEventListener("pointermove", onPointerMove, { capture: true, passive: true });
+  addEventListener("scroll", onScroll, { passive: true });
   document.documentElement.addEventListener("pointerleave", onPointerLeave);
 
   const end = () => {
@@ -71,6 +90,7 @@ export default defineUnlistedScript(() => {
     controller = null;
     overlay.remove();
     removeEventListener("pointermove", onPointerMove, { capture: true });
+    removeEventListener("scroll", onScroll);
     document.documentElement.removeEventListener("pointerleave", onPointerLeave);
     flags[RUNNING] = false;
   };

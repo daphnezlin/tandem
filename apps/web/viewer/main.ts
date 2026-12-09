@@ -1,4 +1,14 @@
-import { Mirror, anchorFor, elementOf, pointFor, type Anchor, type ControlAction, type Snapshot } from "@tandem/mirror";
+import {
+  Mirror,
+  anchorFor,
+  applyScrollPosition,
+  elementOf,
+  pointFor,
+  type Anchor,
+  type ControlAction,
+  type ScrollPosition,
+  type Snapshot,
+} from "@tandem/mirror";
 import {
   Decoder,
   Encoder,
@@ -18,6 +28,19 @@ const url = document.querySelector<HTMLElement>("#url")!;
 const statsLine = document.querySelector<HTMLElement>("#stats")!;
 const modeBadge = document.querySelector<HTMLElement>("#mode")!;
 const cursorLayer = document.querySelector<HTMLElement>("#cursors")!;
+const followButton = document.querySelector<HTMLButtonElement>("#follow")!;
+
+const clientId = (() => {
+  try {
+    const saved = sessionStorage.getItem("tandem-client");
+    if (saved) return saved;
+    const created = crypto.randomUUID();
+    sessionStorage.setItem("tandem-client", created);
+    return created;
+  } catch {
+    return crypto.randomUUID();
+  }
+})();
 
 const stats = {
   latencies: [] as number[],
@@ -66,6 +89,39 @@ for (const type of ["auxclick", "submit"]) {
 
 let control = false;
 let me = "";
+let following = true;
+let hostScroll: ScrollPosition | null = null;
+let followFrame = 0;
+
+const follow = () => {
+  followFrame = 0;
+  if (following && hostScroll) applyScrollPosition(doc, hostScroll, (id) => mirror.nodeOf(id));
+};
+
+const followSoon = () => {
+  if (following && hostScroll && !followFrame) followFrame = requestAnimationFrame(follow);
+};
+
+const setFollowing = (on: boolean) => {
+  following = on;
+  followButton.hidden = on;
+  if (on) follow();
+};
+
+followButton.addEventListener("click", () => setFollowing(true));
+
+const SCROLL_KEYS = new Set(["PageUp", "PageDown", "Home", "End", " ", "ArrowUp", "ArrowDown"]);
+
+doc.addEventListener("wheel", () => setFollowing(false), { capture: true, passive: true });
+doc.addEventListener("touchmove", () => setFollowing(false), { capture: true, passive: true });
+doc.addEventListener(
+  "keydown",
+  (event) => {
+    const typing = (event.composedPath()[0] as Element).closest?.("input, textarea, select, [contenteditable]");
+    if (!typing && SCROLL_KEYS.has(event.key)) setFollowing(false);
+  },
+  true,
+);
 
 let channel: RTCDataChannel | null = null;
 let peer: RTCPeerConnection | null = null;
@@ -296,6 +352,7 @@ const showSnapshot = (snapshot: Snapshot) => {
   document.title = `Tandem ${new URL(snapshot.url).hostname}`;
   setStatus(relayed ? "Live, relayed" : "Live", true);
   status.title = relayReason;
+  hostScroll = null;
   Object.assign(stats, { relayReason });
   fit();
 };
@@ -305,6 +362,7 @@ const onMessage = (message: HostMessage) => {
   else if (message.type === "batch") {
     if (!mirror.applyBatch(message.batch)) return;
     stats.batches++;
+    followSoon();
     if (message.replay) return;
     requestAnimationFrame(() => {
       if (offset === null) return;
@@ -325,6 +383,9 @@ const onMessage = (message: HostMessage) => {
     if (message.cursor.peer === me) return;
     cursors.set(message.cursor.peer, message.cursor);
     showCursors();
+  } else if (message.type === "scroll") {
+    hostScroll = message.position;
+    if (following) follow();
   } else if (message.type === "tap") {
     if (message.cursor.peer !== me) showTap(message.cursor);
   } else if (message.type === "cursor-gone") {
@@ -429,7 +490,7 @@ const handleSignal = async (data: SignalData) => {
 };
 
 const connect = () => {
-  socket = new WebSocket(`${location.origin.replace(/^http/, "ws")}/api/rooms/${room}/ws?role=viewer`);
+  socket = new WebSocket(`${location.origin.replace(/^http/, "ws")}/api/rooms/${room}/ws?role=viewer&client=${clientId}`);
   socket.binaryType = "arraybuffer";
   socket.onmessage = ({ data }) => {
     if (data instanceof ArrayBuffer) {

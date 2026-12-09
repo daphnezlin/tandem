@@ -2,7 +2,7 @@
 
 Use any website together. One person shares a tab, everyone else opens a link and sees it live, and anyone with control can click, type and navigate while the whole group follows.
 
-Work in progress. Share a tab, send the link, and anyone can watch it live in their browser without installing anything. Everyone sees everyone's cursor, and if you tick "Let viewers click and type" in the popup, viewers can click, type, submit forms and open hover menus on your tab.
+Work in progress. Share a tab, send the link, and anyone can watch it live in their browser without installing anything. Viewers follow your scrolling until they scroll on their own, and a Follow host button snaps them back. Everyone sees everyone's cursor, and if you tick "Let viewers click and type" in the popup, viewers can click, type, submit forms and open hover menus on your tab.
 
 ## Try it
 
@@ -45,6 +45,8 @@ If you'd rather use a TURN relay, create a TURN key under Realtime in the Cloudf
 - **Isolation.** The mirror lives in an iframe whose Content Security Policy is `script-src 'none'` with no frames, objects, workers or form targets, set before the snapshot goes in, so nothing from the site can run on the viewer's side even if something slipped past the serializer. I first used a sandbox with scripts turned off, but Safari then also refuses to run the viewer's own event listeners on that frame, so taps and clicks from iPhones did nothing. There's a test that injects a script, an inline handler, a `javascript:` link and an iframe into the mirror and checks none of them run or load.
 - **Shared control.** Viewers send what they did in terms of mirror node ids plus where inside the element they were, not screen coordinates, so a click lands on the same element even if fonts make the layouts slightly different. The host replays it with the full event sequence (pointerdown, mousedown, focus, pointerup, mouseup, click) so default actions like following links and toggling checkboxes still happen. Typing goes through the native value setter and an input event, which is what React and friends listen for, and Enter submits the form. Password fields can't be typed into remotely. Control is off by default and the host enforces it, so a viewer can't just send control messages anyway. The field a viewer is typing in ignores echoes from the host so their caret doesn't jump.
 - **Cursors.** Cursors are anchored the same way, to a node id and a spot inside it. On the host page they're drawn in a `<tandem-overlay>` element that the recorder skips, so they never get mirrored back. Phones don't have a pointer between taps, so touch viewers don't get a cursor. Each tap shows up for everyone as a ring with their name that fades out.
+- **Follow mode.** The host's scroll position is sent as an element plus how far its top is from the top of the screen, not as a pixel offset, so viewers land on the same content even if their fonts make the page a bit taller. Fixed and sticky headers are skipped when picking that element since they don't move. Wheel, touch or keyboard scrolling on the viewer turns following off.
+- **Names.** Each viewer tab keeps a random client id in session storage and sends it when it joins, so reconnecting or reloading keeps the same guest name and color instead of showing up as a new person.
 - **Mirror.** The viewer applies the snapshot and then each batch in order. A skipped batch is detected by its sequence number so the viewer can ask for a fresh snapshot.
 
 ## Tests
@@ -55,7 +57,7 @@ pnpm --filter @tandem/mirror exec playwright install chromium
 pnpm test
 ```
 
-The extension has an end to end test that builds it, starts the real Worker with Wrangler, loads the extension into Chromium, shares a local page and watches it over WebRTC. It checks shared control (clicks, typing, Enter, hover menus, the password rule, turning control off) and cursors in both directions, plus DOM changes, injected CSS, shadow roots, form input, navigation, the back button, late joiners and stopping, measures latency with the viewer in a separate browser, blocks WebRTC in one viewer to check it falls back to the relay, and slows WebRTC down in another to check it switches from the relay to direct.
+The extension has an end to end test that builds it, starts the real Worker with Wrangler, loads the extension into Chromium, shares a local page and watches it over WebRTC. It checks follow mode, names surviving a reload, shared control (clicks, typing, Enter, hover menus, the password rule, turning control off) and cursors in both directions, plus DOM changes, injected CSS, shadow roots, form input, navigation, the back button, late joiners and stopping, measures latency with the viewer in a separate browser, blocks WebRTC in one viewer to check it falls back to the relay, and slows WebRTC down in another to check it switches from the relay to direct.
 
 Tests run in real Chromium (Vitest browser mode). The property test generates random batches of DOM mutations (inserts, removals, moves between parents, attribute and text changes, script nodes, shadow roots attached mid-batch) and checks that the mirror matches the host exactly after every flush.
 

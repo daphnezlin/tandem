@@ -49,6 +49,8 @@ class Session {
   private cursors = new Map<string, Cursor>();
   private names = new Map<string, { name: string; color: string }>();
   private guests = 0;
+  private clients = new Map<string, string>();
+  private scroll: HostMessage | null = null;
   recorder: Browser.runtime.Port | null = null;
 
   constructor(public share: Share) {
@@ -58,6 +60,11 @@ class Session {
   fromRecorder(message: RecorderMessage) {
     if (message.type === "pointer") {
       this.moveCursor("host", message.anchor);
+      return;
+    }
+    if (message.type === "scroll") {
+      this.scroll = { type: "scroll", position: message.position };
+      this.broadcast(this.scroll);
       return;
     }
     if (message.type === "snapshot") {
@@ -99,10 +106,11 @@ class Session {
   }
 
   private identity(peer: string) {
-    let known = this.names.get(peer);
+    const key = this.clients.get(peer) ?? peer;
+    let known = this.names.get(key);
     if (!known) {
       known = peer === "host" ? { name: "Host", color: "#111" } : { name: `Guest ${++this.guests}`, color: COLORS[this.guests % COLORS.length]! };
-      this.names.set(peer, known);
+      this.names.set(key, known);
     }
     return known;
   }
@@ -136,7 +144,10 @@ class Session {
       }
       const message = JSON.parse(data as string) as SignalFromServer;
       if (message.type === "hello") this.iceServers = message.iceServers;
-      else if (message.type === "join") this.join(message.peer);
+      else if (message.type === "join") {
+        if (message.client) this.clients.set(message.peer, message.client);
+        this.join(message.peer);
+      }
       else if (message.type === "relay") this.relay(message.peer);
       else if (message.type === "leave") this.drop(message.peer);
       else if (message.type === "signal") {
@@ -240,6 +251,7 @@ class Session {
     const viewer = this.viewers.get(peer);
     if (!viewer) return;
     this.viewers.delete(peer);
+    this.clients.delete(peer);
     viewer.link.close();
     this.moveCursor(peer, null);
     this.toRecorder({ type: "leave", peer });
@@ -302,6 +314,7 @@ class Session {
       ? [this.snapshot, ...this.log.map((message) => ({ ...message, replay: true }))]
       : [{ type: "waiting" }];
     history.push({ type: "control", allowed: this.share.control });
+    if (this.snapshot && this.scroll) history.push(this.scroll);
     for (const cursor of this.cursors.values()) history.push({ type: "cursor", cursor });
     const encoded = history.map((message) => encode(message));
     this.queue = this.queue.then(async () => {
