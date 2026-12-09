@@ -1,12 +1,13 @@
 import type { ElementNode, FormProps, NodeId, SerializedNode, ShadowNode, SheetDef } from "./protocol.ts";
 
 const HTML_NS = "http://www.w3.org/1999/xhtml";
-const SKIPPED_TAGS = new Set(["SCRIPT", "NOSCRIPT", "TEMPLATE"]);
+const SKIPPED_TAGS = new Set(["SCRIPT", "NOSCRIPT", "TEMPLATE", "TANDEM-OVERLAY"]);
 const URL_ATTRS = new Set(["href", "src", "action", "formaction", "poster", "background", "xlink:href"]);
 const CSS_URL = /url\(\s*(['"]?)(.*?)\1\s*\)/g;
 
 export class NodeRegistry {
   private ids = new WeakMap<Node, NodeId>();
+  private nodes = new Map<NodeId, WeakRef<Node>>();
   private next = 1;
   private sheetIds = new WeakMap<CSSStyleSheet, number>();
   private nextSheet = 1;
@@ -40,11 +41,25 @@ export class NodeRegistry {
   assign(node: Node): NodeId {
     const id = this.next++;
     this.ids.set(node, id);
+    this.nodes.set(id, new WeakRef(node));
+    if (id % 10_000 === 0) this.sweep();
     return id;
   }
 
   forget(node: Node): void {
+    const id = this.ids.get(node);
+    if (id !== undefined) this.nodes.delete(id);
     this.ids.delete(node);
+  }
+
+  private sweep(): void {
+    for (const [id, ref] of this.nodes) if (!ref.deref()) this.nodes.delete(id);
+  }
+
+  node(id: NodeId): Node | undefined {
+    const node = this.nodes.get(id)?.deref();
+    if (!node) this.nodes.delete(id);
+    return node;
   }
 }
 

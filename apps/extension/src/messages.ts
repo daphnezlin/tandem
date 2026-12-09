@@ -1,13 +1,28 @@
-import type { Batch, Snapshot } from "@tandem/mirror";
+import type { Anchor, Batch, ControlAction, Snapshot } from "@tandem/mirror";
+import type { Cursor } from "@tandem/wire";
 
-export type RecorderMessage = { type: "snapshot"; snapshot: Snapshot; since: number } | { type: "batch"; batch: Batch; since: number };
+export type RecorderMessage =
+  | { type: "snapshot"; snapshot: Snapshot; since: number }
+  | { type: "batch"; batch: Batch; since: number }
+  | { type: "pointer"; anchor: Anchor | null };
 
-export type ToRecorder = { type: "resync" } | { type: "stop" };
+export type ToRecorder =
+  | { type: "resync" }
+  | { type: "stop" }
+  | { type: "control"; peer: string; action: ControlAction }
+  | { type: "leave"; peer: string }
+  | { type: "cursors"; cursors: Cursor[] }
+  | { type: "tap"; cursor: Cursor };
 
-export type Share = { tabId: number; room: string; token: string; link: string };
+export type Share = { tabId: number; room: string; token: string; link: string; control: boolean };
 
 export type OffscreenRequest =
   | { target: "offscreen"; type: "start"; share: Share }
-  | { target: "offscreen"; type: "stop"; tabId: number };
+  | { target: "offscreen"; type: "stop"; tabId: number }
+  | { target: "offscreen"; type: "control"; tabId: number; allowed: boolean };
 
-export type Request = { type: "share"; tabId: number } | { type: "stop"; tabId: number } | { type: "status"; tabId: number };
+export type Request =
+  | { type: "share"; tabId: number }
+  | { type: "stop"; tabId: number }
+  | { type: "status"; tabId: number }
+  | { type: "control"; tabId: number; allowed: boolean };

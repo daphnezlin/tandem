@@ -55,3 +55,15 @@ button.secondary {
   color: #222;
   white-space: nowrap;
 }
+
+#control-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 10px;
+  cursor: pointer;
+}
+
+#control-row[hidden] {
+  display: none;
+}

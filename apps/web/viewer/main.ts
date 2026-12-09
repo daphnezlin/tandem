@@ -1,9 +1,10 @@
-import { Mirror, type Snapshot } from "@tandem/mirror";
+import { Mirror, anchorFor, elementOf, pointFor, type Anchor, type ControlAction, type Snapshot } from "@tandem/mirror";
 import {
   Decoder,
   Encoder,
   ICE_SERVERS,
   now,
+  type Cursor,
   type HostMessage,
   type SignalData,
   type SignalFromServer,
@@ -15,8 +16,19 @@ const stage = document.querySelector<HTMLElement>("#stage")!;
 const status = document.querySelector<HTMLElement>("#status")!;
 const url = document.querySelector<HTMLElement>("#url")!;
 const statsLine = document.querySelector<HTMLElement>("#stats")!;
+const modeBadge = document.querySelector<HTMLElement>("#mode")!;
+const cursorLayer = document.querySelector<HTMLElement>("#cursors")!;
 
-const stats = { latencies: [] as number[], bytes: 0, batches: 0, snapshots: 0, upgraded: 0, rtt: 0 };
+const stats = {
+  latencies: [] as number[],
+  bytes: 0,
+  batches: 0,
+  snapshots: 0,
+  upgraded: 0,
+  rtt: 0,
+  pointerdowns: {} as Record<string, number>,
+  tapsSent: 0,
+};
 Object.assign(window, { tandem: stats });
 
 const setStatus = (text: string, live = false) => {
@@ -48,9 +60,12 @@ await new Promise((resolve) => {
 });
 
 const doc = frame.contentDocument!;
-for (const type of ["click", "auxclick", "submit"]) {
+for (const type of ["auxclick", "submit"]) {
   doc.addEventListener(type, (event) => event.preventDefault(), true);
 }
+
+let control = false;
+let me = "";
 
 let channel: RTCDataChannel | null = null;
 let peer: RTCPeerConnection | null = null;
@@ -83,7 +98,195 @@ const send = (message: ViewerMessage) => {
   });
 };
 
-const mirror = new Mirror(doc, () => send({ type: "resync" }));
+const mirror = new Mirror(
+  doc,
+  () => send({ type: "resync" }),
+  (el) => control && el === doc.activeElement,
+);
+
+const idOf = (node: Node) => mirror.idFor(node);
+
+const act = (action: ControlAction) => {
+  if (control) send({ type: "control", action });
+};
+
+const ARROW = `<svg width="18" height="22" viewBox="0 0 18 22"><path d="M2 2l14 8.5-6.5 1.8L6.6 19z" fill="currentColor" stroke="white" stroke-width="1.5" stroke-linejoin="round"/></svg>`;
+const cursors = new Map<string, Cursor>();
+const drawn = new Map<string, HTMLElement>();
+let cursorFrame = 0;
+
+const drawCursors = () => {
+  cursorFrame = 0;
+  const frameBox = frame.getBoundingClientRect();
+  const stageBox = stage.getBoundingClientRect();
+  const scale = viewport.width ? frameBox.width / viewport.width : 1;
+  for (const [peer, el] of drawn) {
+    if (cursors.has(peer)) continue;
+    el.remove();
+    drawn.delete(peer);
+  }
+  for (const cursor of cursors.values()) {
+    let el = drawn.get(cursor.peer);
+    if (!el) {
+      el = document.createElement("div");
+      el.className = "cursor";
+      el.innerHTML = `${ARROW}<span class="name"></span>`;
+      cursorLayer.append(el);
+      drawn.set(cursor.peer, el);
+    }
+    el.style.color = cursor.color;
+    const name = el.querySelector<HTMLElement>(".name")!;
+    name.textContent = cursor.name;
+    name.style.background = cursor.color;
+    const target = elementOf(mirror.nodeOf(cursor.id));
+    el.hidden = !target?.isConnected;
+    if (!target?.isConnected) continue;
+    const point = pointFor(target, cursor.fx, cursor.fy);
+    const x = frameBox.left - stageBox.left + point.x * scale;
+    const y = frameBox.top - stageBox.top + point.y * scale;
+    el.style.transform = `translate(${x - 2}px, ${y - 2}px)`;
+  }
+  if (cursors.size) cursorFrame = requestAnimationFrame(drawCursors);
+};
+
+const showTap = (cursor: Cursor) => {
+  const target = elementOf(mirror.nodeOf(cursor.id));
+  if (!target?.isConnected) return;
+  const frameBox = frame.getBoundingClientRect();
+  const stageBox = stage.getBoundingClientRect();
+  const scale = viewport.width ? frameBox.width / viewport.width : 1;
+  const point = pointFor(target, cursor.fx, cursor.fy);
+  const el = document.createElement("div");
+  el.className = "tap";
+  el.style.color = cursor.color;
+  el.style.transform = `translate(${frameBox.left - stageBox.left + point.x * scale}px, ${frameBox.top - stageBox.top + point.y * scale}px)`;
+  el.innerHTML = `<div class="ring"></div><span class="name"></span>`;
+  const name = el.querySelector<HTMLElement>(".name")!;
+  name.textContent = cursor.name;
+  name.style.background = cursor.color;
+  cursorLayer.append(el);
+  setTimeout(() => el.remove(), 900);
+};
+
+const showCursors = () => {
+  if (!cursorFrame) cursorFrame = requestAnimationFrame(drawCursors);
+};
+
+const setControl = (allowed: boolean) => {
+  control = allowed;
+  modeBadge.hidden = false;
+  modeBadge.textContent = allowed ? "You can click and type" : "View only";
+  modeBadge.classList.toggle("watching", !allowed);
+};
+
+let lastPointer = 0;
+let pendingPointer: Anchor | null | undefined;
+let pointerTimer: ReturnType<typeof setTimeout> | undefined;
+
+const flushPointer = () => {
+  pointerTimer = undefined;
+  if (pendingPointer === undefined) return;
+  lastPointer = performance.now();
+  send({ type: "pointer", anchor: pendingPointer });
+  pendingPointer = undefined;
+};
+
+const queuePointer = (anchor: Anchor | null) => {
+  pendingPointer = anchor;
+  const wait = 40 - (performance.now() - lastPointer);
+  if (wait <= 0) flushPointer();
+  else pointerTimer ??= setTimeout(flushPointer, wait);
+};
+
+doc.addEventListener(
+  "pointermove",
+  (event) => {
+    if (event.pointerType === "touch") return;
+    const target = event.composedPath()[0] as Node | undefined;
+    if (target) queuePointer(anchorFor(target, event.clientX, event.clientY, idOf));
+  },
+  { capture: true, passive: true },
+);
+doc.addEventListener(
+  "pointerdown",
+  (event) => {
+    stats.pointerdowns[event.pointerType] = (stats.pointerdowns[event.pointerType] ?? 0) + 1;
+    if (event.pointerType !== "touch") return;
+    const target = event.composedPath()[0] as Node | undefined;
+    const anchor = target && anchorFor(target, event.clientX, event.clientY, idOf);
+    if (!anchor) return;
+    stats.tapsSent++;
+    send({ type: "tap", anchor });
+  },
+  { capture: true, passive: true },
+);
+
+doc.addEventListener(
+  "mouseout",
+  (event) => {
+    if (!event.relatedTarget) queuePointer(null);
+  },
+  true,
+);
+
+doc.addEventListener(
+  "click",
+  (event) => {
+    event.preventDefault();
+    const target = event.composedPath()[0] as Node | undefined;
+    const anchor = target && anchorFor(target, event.clientX, event.clientY, idOf);
+    if (anchor) act({ kind: "click", ...anchor });
+  },
+  true,
+);
+
+doc.addEventListener(
+  "input",
+  (event) => {
+    const field = event.composedPath()[0] as HTMLInputElement;
+    const id = idOf(field);
+    if (id !== undefined && (field.tagName === "INPUT" || field.tagName === "TEXTAREA")) act({ kind: "input", id, value: field.value });
+  },
+  true,
+);
+
+doc.addEventListener(
+  "change",
+  (event) => {
+    const field = event.composedPath()[0] as HTMLElement;
+    const id = idOf(field);
+    if (id === undefined) return;
+    if (field.tagName === "SELECT") act({ kind: "select", id, index: (field as HTMLSelectElement).selectedIndex });
+    else if (field.tagName === "INPUT" || field.tagName === "TEXTAREA") {
+      act({ kind: "input", id, value: (field as HTMLInputElement).value, commit: true });
+    }
+  },
+  true,
+);
+
+doc.addEventListener(
+  "keydown",
+  (event) => {
+    if (!control) {
+      if (event.key.length === 1 || event.key === "Backspace" || event.key === "Delete") event.preventDefault();
+      return;
+    }
+    const target = event.composedPath()[0] as Node;
+    const id = idOf(target);
+    if (id === undefined || !["Enter", "Escape", "Tab", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
+    if (event.key === "Enter") event.preventDefault();
+    act({ kind: "key", id, key: event.key });
+  },
+  true,
+);
+
+doc.addEventListener(
+  "beforeinput",
+  (event) => {
+    if (!control) event.preventDefault();
+  },
+  true,
+);
 
 const showSnapshot = (snapshot: Snapshot) => {
   mirror.applySnapshot(snapshot);
@@ -117,10 +320,22 @@ const onMessage = (message: HostMessage) => {
     offset = best.offset;
     stats.rtt = best.rtt;
   } else if (message.type === "waiting") setStatus("Page is loading");
-  else if (message.type === "ended") {
+  else if (message.type === "control") setControl(message.allowed);
+  else if (message.type === "cursor") {
+    if (message.cursor.peer === me) return;
+    cursors.set(message.cursor.peer, message.cursor);
+    showCursors();
+  } else if (message.type === "tap") {
+    if (message.cursor.peer !== me) showTap(message.cursor);
+  } else if (message.type === "cursor-gone") {
+    cursors.delete(message.peer);
+    showCursors();
+  } else if (message.type === "ended") {
     ended = true;
     closePeer();
     socket.close();
+    cursors.clear();
+    showCursors();
     setStatus("Sharing ended");
   }
 };
@@ -223,6 +438,7 @@ const connect = () => {
     }
     const message = JSON.parse(data as string) as SignalFromServer;
     if (message.type === "welcome") {
+      me = message.peer;
       iceServers = message.iceServers;
       setStatus(message.host ? "Connecting" : "Waiting for the host");
       if (message.host) expectHost();

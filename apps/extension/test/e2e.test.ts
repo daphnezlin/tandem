@@ -3,7 +3,8 @@ import { mkdtempSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { chromium, type BrowserContext, type Frame, type Page } from "playwright";
+import { existsSync } from "node:fs";
+import { chromium, webkit, type BrowserContext, type Frame, type Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { WxtBrowser } from "wxt/browser";
 
@@ -12,6 +13,27 @@ declare const chrome: WxtBrowser;
 const pages: Record<string, string> = {
   "/a": `<!doctype html><html><head><style id="s"></style></head><body><h1>Page A</h1><ul id="list"><li>one</li></ul><div id="host"></div><a id="next" href="/b">next</a></body></html>`,
   "/b": `<!doctype html><html><body><h1>Page B</h1><input id="name"></body></html>`,
+  "/c": `<!doctype html><html><body style="margin:0">
+    <button id="add" style="width:120px;height:40px">add</button> <span id="count">0</span>
+    <form id="search"><input id="q" autocomplete="off"></form>
+    <p id="echo"></p><p id="submitted"></p>
+    <div id="menu-button" style="width:120px;height:40px;background:#ddd">menu</div>
+    <div id="menu" style="display:none">opened</div>
+    <input id="secret" type="password">
+    <script>
+      const count = document.getElementById("count");
+      document.getElementById("add").addEventListener("click", () => count.textContent = String(Number(count.textContent) + 1));
+      const q = document.getElementById("q");
+      q.addEventListener("input", () => document.getElementById("echo").textContent = "typed " + q.value);
+      document.getElementById("search").addEventListener("submit", (event) => {
+        event.preventDefault();
+        document.getElementById("submitted").textContent = "searched " + q.value;
+      });
+      const button = document.getElementById("menu-button");
+      button.addEventListener("mouseenter", () => document.getElementById("menu").style.display = "block");
+      button.addEventListener("mouseleave", () => document.getElementById("menu").style.display = "none");
+    </script>
+  </body></html>`,
 };
 
 const SERVER_PORT = 8800 + Math.floor(Math.random() * 100);
@@ -73,10 +95,23 @@ afterAll(async () => {
 
 let opened = 0;
 
-async function open(): Promise<Page> {
+async function open(path = "/a"): Promise<Page> {
   const host = await context.newPage();
-  await host.goto(`${origin}/a?tab=${++opened}`);
+  await host.goto(`${origin}${path}?tab=${++opened}`);
   return host;
+}
+
+async function allowControl(host: Page, allowed: boolean) {
+  const control = await context.newPage();
+  await control.goto(`chrome-extension://${extensionId}/popup.html`);
+  await control.evaluate(
+    async ([url, allowed]) => {
+      const [tab] = await chrome.tabs.query({ url: url as string });
+      await chrome.runtime.sendMessage({ type: "control", tabId: tab!.id, allowed });
+    },
+    [host.url(), allowed] as const,
+  );
+  await control.close();
 }
 
 async function share(host: Page): Promise<string> {
@@ -99,6 +134,152 @@ async function watch(link: string, from: BrowserContext = context): Promise<{ pa
   if (!mirror) throw new Error("viewer has no frame");
   return { page, mirror };
 }
+
+describe("shared control", () => {
+  it("lets a viewer click, type, submit and open hover menus when the host allows it", async () => {
+    const host = await open("/c");
+    const link = await share(host);
+    const friend = await chromium.launch({ executablePath: process.env.CHROME_PATH });
+    const viewer = await watch(link, await friend.newContext());
+    await expect.poll(() => viewer.mirror.locator("#count").textContent(), { timeout: 15_000 }).toBe("0");
+    await expect.poll(() => viewer.page.locator("#mode").textContent()).toBe("View only");
+
+    await viewer.mirror.locator("#add").click();
+    await new Promise((done) => setTimeout(done, 300));
+    expect(await host.locator("#count").textContent()).toBe("0");
+
+    await allowControl(host, true);
+    await expect.poll(() => viewer.page.locator("#mode").textContent()).toBe("You can click and type");
+
+    await viewer.mirror.locator("#add").click();
+    await viewer.mirror.locator("#add").click();
+    await expect.poll(() => host.locator("#count").textContent()).toBe("2");
+    await expect.poll(() => viewer.mirror.locator("#count").textContent()).toBe("2");
+
+    await viewer.mirror.locator("#q").click();
+    await viewer.mirror.locator("#q").pressSequentially("tandem", { delay: 20 });
+    await expect.poll(() => host.locator("#q").inputValue()).toBe("tandem");
+    await expect.poll(() => host.locator("#echo").textContent()).toBe("typed tandem");
+    await viewer.mirror.locator("#q").press("Enter");
+    await expect.poll(() => host.locator("#submitted").textContent()).toBe("searched tandem");
+    await expect.poll(() => viewer.mirror.locator("#submitted").textContent()).toBe("searched tandem");
+
+    await viewer.mirror.locator("#menu-button").hover();
+    await expect.poll(() => host.locator("#menu").isVisible()).toBe(true);
+    await expect.poll(() => viewer.mirror.locator("#menu").isVisible()).toBe(true);
+
+    await viewer.mirror.locator("#secret").click();
+    await viewer.mirror.locator("#secret").pressSequentially("hunter2");
+    await new Promise((done) => setTimeout(done, 300));
+    expect(await host.locator("#secret").inputValue()).toBe("");
+
+    await allowControl(host, false);
+    await expect.poll(() => viewer.page.locator("#mode").textContent()).toBe("View only");
+    await viewer.mirror.locator("#add").click();
+    await new Promise((done) => setTimeout(done, 300));
+    expect(await host.locator("#count").textContent()).toBe("2");
+    await friend.close();
+  });
+
+  it.skipIf(!existsSync(webkit.executablePath()))("works from Safari's engine, including taps", async () => {
+    const host = await open("/c");
+    const link = await share(host);
+    await allowControl(host, true);
+    const safari = await webkit.launch();
+    const viewer = await watch(link, await safari.newContext({ hasTouch: true }));
+    await expect.poll(() => viewer.page.locator("#mode").textContent(), { timeout: 15_000 }).toBe("You can click and type");
+    await viewer.mirror.locator("#add").click();
+    await expect.poll(() => host.locator("#count").textContent()).toBe("1");
+    await viewer.mirror.locator("#add").tap();
+    await expect.poll(() => host.locator("#count").textContent()).toBe("2");
+    await viewer.mirror.locator("#q").click();
+    await viewer.mirror.locator("#q").pressSequentially("safari");
+    await expect.poll(() => host.locator("#q").inputValue()).toBe("safari");
+    await safari.close();
+  });
+
+  it("never runs scripts or loads frames inside the mirror", async () => {
+    const host = await open("/c");
+    const link = await share(host);
+    const viewer = await watch(link);
+    await expect.poll(() => viewer.mirror.locator("#count").textContent(), { timeout: 15_000 }).toBe("0");
+    await host.evaluate(() => {
+      const frame = document.createElement("iframe");
+      frame.id = "embedded";
+      frame.src = "/a";
+      document.body.append(frame);
+    });
+    await expect.poll(() => viewer.mirror.locator("#embedded").count()).toBe(1);
+    const ran = await viewer.page.evaluate(async () => {
+      const doc = (document.querySelector("#frame") as HTMLIFrameElement).contentDocument!;
+      const flags = window as unknown as Record<string, boolean>;
+      const script = doc.createElement("script");
+      script.textContent = "parent.scriptRan = true";
+      doc.body.append(script);
+      const img = doc.createElement("img");
+      img.setAttribute("onerror", "parent.handlerRan = true");
+      img.src = "data:,broken";
+      doc.body.append(img);
+      const link = doc.createElement("a");
+      link.href = "javascript:parent.linkRan=true";
+      doc.body.append(link);
+      link.click();
+      await new Promise((done) => setTimeout(done, 300));
+      return { script: Boolean(flags.scriptRan), handler: Boolean(flags.handlerRan), link: Boolean(flags.linkRan) };
+    });
+    expect(ran).toEqual({ script: false, handler: false, link: false });
+    const loaded = viewer.page.frames().some((frame) => new URL(frame.url(), "http://x").pathname === "/a");
+    expect(loaded).toBe(false);
+  });
+
+  it("shows each person's cursor to everyone else", async () => {
+    const host = await open("/c");
+    const link = await share(host);
+    const friend = await chromium.launch({ executablePath: process.env.CHROME_PATH });
+    const viewer = await watch(link, await friend.newContext());
+    await expect.poll(() => viewer.mirror.locator("#count").textContent(), { timeout: 15_000 }).toBe("0");
+
+    await viewer.mirror.locator("#menu-button").hover();
+    const guestOnHost = () =>
+      host.evaluate(() => document.querySelector("tandem-overlay")?.shadowRoot?.querySelector(".cursor:not([hidden]) .name")?.textContent ?? null);
+    await expect.poll(guestOnHost).toMatch(/^Guest \d+$/);
+
+    const touch = await friend.newContext({ hasTouch: true, isMobile: true });
+    const phone = await watch(link, touch);
+    await expect.poll(() => phone.mirror.locator("#count").textContent(), { timeout: 15_000 }).toBe("0");
+    await host.evaluate(() => {
+      const root = document.querySelector("tandem-overlay")!.shadowRoot!;
+      const taps: string[] = [];
+      Object.assign(window, { taps });
+      new MutationObserver(() => {
+        const name = root.querySelector(".tap .name")?.textContent;
+        if (name && taps.at(-1) !== name) taps.push(name);
+      }).observe(root, { childList: true, subtree: true });
+    });
+    await phone.mirror.locator("#add").tap();
+    try {
+      await expect.poll(() => host.evaluate(() => (window as unknown as { taps: string[] }).taps[0])).toMatch(/^Guest \d+$/);
+    } catch (error) {
+      const phoneStats = await phone.page.evaluate(() => {
+        const { pointerdowns, tapsSent, upgraded } = (window as unknown as { tandem: Record<string, unknown> }).tandem;
+        return { pointerdowns, tapsSent, upgraded, status: document.querySelector("#status")?.textContent };
+      });
+      const hostStats = await host.evaluate(() => ({ ...document.querySelector<HTMLElement>("tandem-overlay")?.dataset }));
+      console.log("tap diagnostics", JSON.stringify({ phone: phoneStats, host: hostStats }));
+      throw error;
+    }
+    await new Promise((done) => setTimeout(done, 1200));
+    expect(await host.evaluate(() => document.querySelector("tandem-overlay")?.shadowRoot?.querySelectorAll(".tap, .cursor:not([hidden])").length)).toBe(1);
+
+    await host.bringToFront();
+    const box = (await host.locator("#add").boundingBox())!;
+    await host.mouse.move(box.x + 10, box.y + 10);
+    await host.mouse.move(box.x + 20, box.y + 20);
+    await expect.poll(() => viewer.page.locator("#cursors .cursor:not([hidden]) .name").first().textContent()).toBe("Host");
+    expect(await viewer.mirror.locator("tandem-overlay").count()).toBe(0);
+    await friend.close();
+  });
+});
 
 describe("sharing a tab over WebRTC", () => {
   it("mirrors the page live and follows navigation", async () => {

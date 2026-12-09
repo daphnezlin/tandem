@@ -4,3 +4,4 @@ export { ChangeRecorder, type RecorderOptions } from "./recorder.ts";
 export { Mirror } from "./mirror.ts";
 export { shapeOf, type Shape } from "./shape.ts";
 export { installPageHooks, installDispatchingHooks, HOOK_EVENT, CONTROL_EVENT, type HookEvent } from "./hooks.ts";
+export { Controller, anchorFor, pointFor, elementOf, type ControlAction, type Anchor } from "./control.ts";
