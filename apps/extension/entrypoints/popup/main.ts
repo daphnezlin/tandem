@@ -1,31 +1,41 @@
-import type { Request } from "../../src/messages.ts";
+import type { Request, Share } from "../../src/messages.ts";
 
 const status = document.querySelector<HTMLParagraphElement>("#status")!;
 const button = document.querySelector<HTMLButtonElement>("#toggle")!;
+const linkRow = document.querySelector<HTMLDivElement>("#link")!;
+const url = document.querySelector<HTMLInputElement>("#url")!;
+const copy = document.querySelector<HTMLButtonElement>("#copy")!;
 
 const ask = <T>(request: Request) => browser.runtime.sendMessage(request) as Promise<T>;
 
 const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
 const tabId = tab?.id;
 
-const render = (shared: boolean) => {
-  status.textContent = shared ? "This tab is being shared" : "Not sharing";
-  button.textContent = shared ? "Stop sharing" : "Share this tab";
-  button.classList.toggle("stop", shared);
+const render = (share: Share | null) => {
+  status.textContent = share ? "Anyone with this link can watch" : "Not sharing";
+  button.textContent = share ? "Stop sharing" : "Share this tab";
+  button.classList.toggle("stop", Boolean(share));
   button.disabled = false;
+  linkRow.hidden = !share;
+  url.value = share?.link ?? "";
 };
+
+copy.addEventListener("click", async () => {
+  await navigator.clipboard.writeText(url.value);
+  copy.textContent = "Copied";
+  setTimeout(() => (copy.textContent = "Copy link"), 1500);
+});
 
 if (tabId === undefined || !tab?.url?.startsWith("http")) {
   status.textContent = "Tandem can only share regular web pages";
 } else {
-  let shared = await ask<boolean>({ type: "status", tabId });
-  render(shared);
+  let share = await ask<Share | null>({ type: "status", tabId });
+  render(share);
   button.addEventListener("click", async () => {
     button.disabled = true;
     try {
-      await ask({ type: shared ? "stop" : "share", tabId });
-      shared = !shared;
-      render(shared);
+      share = share ? (await ask({ type: "stop", tabId }), null) : await ask<Share>({ type: "share", tabId });
+      render(share);
     } catch (error) {
       status.textContent = `Could not share this tab. ${(error as Error).message}`;
       button.disabled = false;

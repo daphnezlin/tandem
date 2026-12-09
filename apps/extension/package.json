@@ -12,7 +12,8 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@tandem/mirror": "workspace:*"
+    "@tandem/mirror": "workspace:*",
+    "@tandem/wire": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",

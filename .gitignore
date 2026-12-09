@@ -7,3 +7,5 @@ test-results
 *.log
 .DS_Store
 .vitest
+.wrangler
+.dev.vars

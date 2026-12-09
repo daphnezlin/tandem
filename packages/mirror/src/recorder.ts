@@ -39,6 +39,7 @@ export class ChangeRecorder {
   private dirtyProps = new Set<Element>();
   private cssOps: { el: Element; op: { k: "cssInsert"; index: number; rule: string } | { k: "cssDelete"; index: number } }[] = [];
   private scheduled = false;
+  private since: number | null = null;
   private seq = 0;
   private root: Element | null = null;
   private pendingShadows = new Set<Element>();
@@ -145,6 +146,7 @@ export class ChangeRecorder {
   }
 
   private scheduleFlush(): void {
+    this.since ??= Date.now();
     if (this.scheduled) return;
     this.scheduled = true;
     (this.options.schedule ?? defaultSchedule)(() => {
@@ -160,6 +162,8 @@ export class ChangeRecorder {
   flush(): Batch | null {
     const records = this.pending.concat(this.observer.takeRecords());
     this.pending = [];
+    const since = this.since ?? Date.now();
+    this.since = null;
     if (
       records.length === 0 &&
       this.dirtyProps.size === 0 &&
@@ -310,7 +314,7 @@ export class ChangeRecorder {
 
     if (ops.length === 0) return null;
     const batch: Batch = { seq: ++this.seq, ops };
-    this.options.onBatch?.(batch, { records: records.length, changes, ops: ops.length });
+    this.options.onBatch?.(batch, { records: records.length, changes, ops: ops.length, since });
     return batch;
   }
 }

@@ -1,5 +1,6 @@
 import { ChangeRecorder } from "@tandem/mirror";
-import type { HostMessage, ToHost } from "../src/messages.ts";
+import { now } from "@tandem/wire";
+import type { RecorderMessage, ToRecorder } from "../src/messages.ts";
 
 const RUNNING = Symbol.for("tandem.recorder");
 
@@ -13,15 +14,15 @@ export default defineUnlistedScript(() => {
   let frozen = false;
   let port: Browser.runtime.Port;
 
-  const send = (message: HostMessage) => port.postMessage(message);
+  const send = (message: RecorderMessage) => port.postMessage(message);
 
   const begin = () => {
     recorder?.stop();
     recorder = new ChangeRecorder(document, {
       hooks: "events",
-      onBatch: (batch) => send({ type: "batch", batch }),
+      onBatch: (batch, stats) => send({ type: "batch", batch, since: stats.since }),
     });
-    send({ type: "snapshot", snapshot: recorder.start() });
+    send({ type: "snapshot", snapshot: recorder.start(), since: now() });
   };
 
   const end = () => {
@@ -33,7 +34,7 @@ export default defineUnlistedScript(() => {
 
   const connect = () => {
     port = browser.runtime.connect({ name: "host" });
-    port.onMessage.addListener((message: ToHost) => {
+    port.onMessage.addListener((message: ToRecorder) => {
       if (message.type === "resync") begin();
       if (message.type === "stop") {
         end();

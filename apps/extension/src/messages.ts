@@ -1,11 +1,13 @@
 import type { Batch, Snapshot } from "@tandem/mirror";
 
-export type HostMessage = { type: "snapshot"; snapshot: Snapshot } | { type: "batch"; batch: Batch };
+export type RecorderMessage = { type: "snapshot"; snapshot: Snapshot; since: number } | { type: "batch"; batch: Batch; since: number };
 
-export type ToHost = { type: "resync" } | { type: "stop" };
+export type ToRecorder = { type: "resync" } | { type: "stop" };
 
-export type ToViewer = HostMessage | { type: "waiting" } | { type: "ended" };
+export type Share = { tabId: number; room: string; token: string; link: string };
 
-export type FromViewer = { type: "resync" } | { type: "ping" };
+export type OffscreenRequest =
+  | { target: "offscreen"; type: "start"; share: Share }
+  | { target: "offscreen"; type: "stop"; tabId: number };
 
 export type Request = { type: "share"; tabId: number } | { type: "stop"; tabId: number } | { type: "status"; tabId: number };

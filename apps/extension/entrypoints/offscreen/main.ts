@@ -1,0 +1,288 @@
+import {
+  Decoder,
+  ICE_SERVERS,
+  PEER_ID_LENGTH,
+  encode,
+  now,
+  type HostMessage,
+  type SignalData,
+  type SignalFromServer,
+  type ViewerMessage,
+} from "@tandem/wire";
+import { SERVER_URL } from "../../src/config.ts";
+import type { OffscreenRequest, RecorderMessage, Share, ToRecorder } from "../../src/messages.ts";
+
+const MAX_LOG = 1000;
+const HIGH_WATER = 8 * 1024 * 1024;
+const LOW_WATER = 1024 * 1024;
+
+type Link = {
+  open(): boolean;
+  send(frame: Uint8Array): void;
+  buffered(): number;
+  close(): void;
+};
+
+type Viewer = {
+  link: Link;
+  decoder: Decoder;
+  relayDecoder?: Decoder;
+  connection?: RTCPeerConnection;
+  ready: boolean;
+  behind: boolean;
+};
+
+class Session {
+  private socket: WebSocket | null = null;
+  private viewers = new Map<string, Viewer>();
+  private snapshot: HostMessage | null = null;
+  private log: HostMessage[] = [];
+  private resyncing = false;
+  private queue: Promise<void> = Promise.resolve();
+  private signals: Promise<void> = Promise.resolve();
+  private stopped = false;
+  private iceServers: RTCIceServer[] = ICE_SERVERS;
+  recorder: Browser.runtime.Port | null = null;
+
+  constructor(readonly share: Share) {
+    this.connect();
+  }
+
+  fromRecorder(message: RecorderMessage) {
+    if (message.type === "snapshot") {
+      this.snapshot = message;
+      this.log = [];
+      this.resyncing = false;
+    } else {
+      if (!this.snapshot) return;
+      this.log.push(message);
+      if (this.log.length > MAX_LOG && !this.resyncing) {
+        this.resyncing = true;
+        this.toRecorder({ type: "resync" });
+      }
+    }
+    this.broadcast(message);
+  }
+
+  recorderLeft() {
+    this.recorder = null;
+    this.snapshot = null;
+    this.log = [];
+    this.broadcast({ type: "waiting" });
+  }
+
+  stop() {
+    this.stopped = true;
+    this.toRecorder({ type: "stop" });
+    this.broadcast({ type: "ended" });
+    this.queue = this.queue.then(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      for (const peer of this.viewers.keys()) this.drop(peer);
+      this.socket?.close(1000, "Stopped");
+    });
+  }
+
+  private toRecorder(message: ToRecorder) {
+    this.recorder?.postMessage(message);
+  }
+
+  private connect() {
+    const { room, token } = this.share;
+    const base = SERVER_URL.replace(/^http/, "ws");
+    const socket = new WebSocket(`${base}/api/rooms/${room}/ws?role=host&token=${token}`);
+    socket.binaryType = "arraybuffer";
+    this.socket = socket;
+    socket.onmessage = ({ data }) => {
+      if (data instanceof ArrayBuffer) {
+        this.fromRelay(data);
+        return;
+      }
+      const message = JSON.parse(data as string) as SignalFromServer;
+      if (message.type === "hello") this.iceServers = message.iceServers;
+      else if (message.type === "join") this.join(message.peer);
+      else if (message.type === "relay") this.relay(message.peer);
+      else if (message.type === "leave") this.drop(message.peer);
+      else if (message.type === "signal") {
+        this.signals = this.signals.then(() => this.onSignal(message.from, message.data)).catch(() => {});
+      }
+    };
+    socket.onclose = () => {
+      if (!this.stopped && this.socket === socket) setTimeout(() => this.connect(), 1000);
+    };
+  }
+
+  private signal(to: string, data: SignalData) {
+    if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify({ type: "signal", to, data }));
+  }
+
+  private addViewer(peer: string, link: Link, connection?: RTCPeerConnection): Viewer {
+    const viewer: Viewer = {
+      link,
+      connection,
+      ready: false,
+      behind: false,
+      decoder: new Decoder((message) => this.fromViewer(viewer, message as ViewerMessage)),
+    };
+    this.viewers.set(peer, viewer);
+    return viewer;
+  }
+
+  private join(peer: string) {
+    const existing = this.viewers.get(peer);
+    if (existing?.connection && !["failed", "closed"].includes(existing.connection.connectionState)) return;
+    this.drop(peer);
+    const connection = new RTCPeerConnection({ iceServers: this.iceServers });
+    const channel = connection.createDataChannel("dom", { ordered: true });
+    channel.binaryType = "arraybuffer";
+    channel.bufferedAmountLowThreshold = LOW_WATER;
+    const direct: Link = {
+      open: () => channel.readyState === "open",
+      send: (frame) => channel.send(frame as Uint8Array<ArrayBuffer>),
+      buffered: () => channel.bufferedAmount,
+      close: () => {
+        channel.close();
+        connection.close();
+      },
+    };
+    const viewer = this.addViewer(peer, direct, connection);
+
+    connection.onicecandidate = ({ candidate }) => {
+      if (candidate) this.signal(peer, { candidate: candidate.toJSON() });
+    };
+    channel.onopen = () => {
+      viewer.link = direct;
+      viewer.behind = false;
+      this.catchUp(viewer);
+    };
+    channel.onbufferedamountlow = () => this.caughtUp(viewer);
+    channel.onmessage = ({ data }) => viewer.decoder.push(data as ArrayBuffer);
+
+    this.signals = this.signals
+      .then(async () => {
+        await connection.setLocalDescription();
+        this.signal(peer, { description: connection.localDescription!.toJSON() });
+      })
+      .catch(() => {});
+  }
+
+  private relay(peer: string) {
+    const prefix = new TextEncoder().encode(peer.padEnd(PEER_ID_LENGTH));
+    const link: Link = {
+      open: () => this.socket?.readyState === WebSocket.OPEN,
+      send: (frame) => {
+        const addressed = new Uint8Array(PEER_ID_LENGTH + frame.length);
+        addressed.set(prefix);
+        addressed.set(frame, PEER_ID_LENGTH);
+        this.socket!.send(addressed);
+      },
+      buffered: () => this.socket?.bufferedAmount ?? 0,
+      close: () => {},
+    };
+    const existing = this.viewers.get(peer);
+    if (existing?.connection && existing.link.open()) return;
+    const viewer = existing ?? this.addViewer(peer, link);
+    viewer.link = existing?.connection ? { ...link, close: existing.link.close } : link;
+    viewer.relayDecoder = new Decoder((message) => this.fromViewer(viewer, message as ViewerMessage));
+    this.catchUp(viewer);
+  }
+
+  private fromRelay(data: ArrayBuffer) {
+    const peer = new TextDecoder().decode(data.slice(0, PEER_ID_LENGTH)).trim();
+    this.viewers.get(peer)?.relayDecoder?.push(data.slice(PEER_ID_LENGTH));
+  }
+
+  private async onSignal(peer: string, data: SignalData) {
+    const connection = this.viewers.get(peer)?.connection;
+    if (!connection) return;
+    if ("description" in data) await connection.setRemoteDescription(data.description);
+    else await connection.addIceCandidate(data.candidate).catch(() => {});
+  }
+
+  private drop(peer: string) {
+    const viewer = this.viewers.get(peer);
+    if (!viewer) return;
+    this.viewers.delete(peer);
+    viewer.link.close();
+  }
+
+  private fromViewer(viewer: Viewer, message: ViewerMessage) {
+    if (message.type === "ping") {
+      void encode({ type: "pong", sent: message.sent, host: now() } satisfies HostMessage).then((frames) => this.write(viewer, frames));
+    } else if (message.type === "resync") {
+      if (this.snapshot) this.catchUp(viewer);
+      else this.toRecorder({ type: "resync" });
+    }
+  }
+
+  private write(viewer: Viewer, frames: Uint8Array[]) {
+    if (!viewer.link.open()) return;
+    for (const frame of frames) viewer.link.send(frame);
+    if (viewer.link.buffered() > HIGH_WATER && !viewer.behind) {
+      viewer.ready = false;
+      viewer.behind = true;
+      if (!viewer.connection) this.waitForDrain(viewer);
+    }
+  }
+
+  private waitForDrain(viewer: Viewer) {
+    setTimeout(() => {
+      if (viewer.link.buffered() > LOW_WATER) this.waitForDrain(viewer);
+      else this.caughtUp(viewer);
+    }, 100);
+  }
+
+  private caughtUp(viewer: Viewer) {
+    if (!viewer.behind) return;
+    viewer.behind = false;
+    this.catchUp(viewer);
+  }
+
+  private broadcast(message: HostMessage) {
+    const frames = encode(message);
+    this.queue = this.queue.then(async () => {
+      const encoded = await frames;
+      for (const viewer of this.viewers.values()) if (viewer.ready) this.write(viewer, encoded);
+    });
+  }
+
+  private catchUp(viewer: Viewer) {
+    viewer.ready = false;
+    const history: HostMessage[] = this.snapshot
+      ? [this.snapshot, ...this.log.map((message) => ({ ...message, replay: true }))]
+      : [{ type: "waiting" }];
+    const encoded = history.map((message) => encode(message));
+    this.queue = this.queue.then(async () => {
+      for (const frames of encoded) this.write(viewer, await frames);
+      if (!viewer.behind) viewer.ready = true;
+    });
+  }
+}
+
+const sessions = new Map<number, Session>();
+
+browser.runtime.onMessage.addListener((request: OffscreenRequest) => {
+  if (request.target !== "offscreen") return;
+  if (request.type === "start") {
+    if (!sessions.has(request.share.tabId)) sessions.set(request.share.tabId, new Session(request.share));
+  } else if (request.type === "stop") {
+    sessions.get(request.tabId)?.stop();
+    sessions.delete(request.tabId);
+  }
+  return Promise.resolve(true);
+});
+
+browser.runtime.onConnect.addListener((port) => {
+  if (port.name !== "host") return;
+  const tabId = port.sender?.tab?.id;
+  const session = tabId === undefined ? undefined : sessions.get(tabId);
+  if (!session) {
+    port.postMessage({ type: "stop" } satisfies ToRecorder);
+    return;
+  }
+  session.recorder = port;
+  port.onMessage.addListener((message: RecorderMessage) => session.fromRecorder(message));
+  port.onDisconnect.addListener(() => {
+    void browser.runtime.lastError;
+    if (session.recorder === port) session.recorderLeft();
+  });
+});

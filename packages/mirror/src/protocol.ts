@@ -74,4 +74,5 @@ export interface BatchStats {
   records: number;
   changes: number;
   ops: number;
+  since: number;
 }
