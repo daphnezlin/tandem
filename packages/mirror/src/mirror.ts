@@ -11,7 +11,13 @@ export class Mirror {
   constructor(
     private doc: Document,
     private onGap?: (expected: number, received: number) => void,
+    private keepLocalValue?: (el: Element) => boolean,
   ) {}
+
+  idFor(node: Node): NodeId | undefined {
+    const id = idOf.get(node);
+    return id !== undefined && this.nodes.get(id) === node ? id : undefined;
+  }
 
   get size(): number {
     return this.nodes.size;
@@ -117,7 +123,7 @@ export class Mirror {
       }
       case "prop": {
         const el = this.nodes.get(op.id) as Element | undefined;
-        if (el) applyProps(el, op.props);
+        if (el) applyProps(el, op.props, this.keepLocalValue?.(el) ?? false);
         else this.missing++;
         return;
       }
@@ -201,10 +207,10 @@ function safeSetAttribute(el: Element, name: string, value: string): void {
   }
 }
 
-function applyProps(el: Element, props: FormProps): void {
+function applyProps(el: Element, props: FormProps, keepValue = false): void {
   if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") {
     const field = el as HTMLInputElement;
-    if (props.value !== undefined) field.value = props.value;
+    if (props.value !== undefined && !keepValue) field.value = props.value;
     if (props.checked !== undefined && el.tagName === "INPUT") field.checked = props.checked;
   } else if (el.tagName === "SELECT" && props.selectedIndex !== undefined) {
     (el as HTMLSelectElement).selectedIndex = props.selectedIndex;

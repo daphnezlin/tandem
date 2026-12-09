@@ -10,10 +10,16 @@
     <header>
       <span id="status">Connecting</span>
       <span id="url"></span>
+      <span id="mode" hidden></span>
       <span id="stats"></span>
     </header>
     <main id="stage">
-      <iframe id="frame" sandbox="allow-same-origin" srcdoc="<!doctype html><html><head></head><body></body></html>"></iframe>
+      <iframe
+        id="frame"
+        sandbox="allow-same-origin allow-scripts"
+        srcdoc="<!doctype html><html><head><meta http-equiv=&quot;Content-Security-Policy&quot; content=&quot;script-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'&quot;></head><body></body></html>"
+      ></iframe>
+      <div id="cursors"></div>
     </main>
     <script type="module" src="./main.ts"></script>
   </body>

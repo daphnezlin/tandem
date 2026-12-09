@@ -44,7 +44,7 @@ export default defineBackground(() => {
     if (existing) return existing;
     const tab = await browser.tabs.get(tabId);
     const room = randomId(16);
-    const created: Share = { tabId, room, token: randomId(32), link: `${SERVER_URL}/r/${room}` };
+    const created: Share = { tabId, room, token: randomId(32), link: `${SERVER_URL}/r/${room}`, control: false };
     await ensureOffscreen();
     await toOffscreen({ target: "offscreen", type: "start", share: created });
     await saveShares({ ...all, [tabId]: created });
@@ -61,11 +61,22 @@ export default defineBackground(() => {
     await toOffscreen({ target: "offscreen", type: "stop", tabId }).catch(() => {});
   };
 
+  const setControl = async (tabId: number, allowed: boolean) => {
+    const all = await shares();
+    const share = all[tabId];
+    if (!share) return null;
+    const updated = { ...share, control: allowed };
+    await saveShares({ ...all, [tabId]: updated });
+    await toOffscreen({ target: "offscreen", type: "control", tabId, allowed });
+    return updated;
+  };
+
   browser.runtime.onMessage.addListener((request: Request & { target?: string }) => {
     if (request.target) return;
     if (request.type === "share") return share(request.tabId);
     if (request.type === "stop") return stop(request.tabId).then(() => null);
     if (request.type === "status") return shares().then((all) => all[request.tabId] ?? null);
+    if (request.type === "control") return setControl(request.tabId, request.allowed);
   });
 
   browser.webNavigation.onDOMContentLoaded.addListener(async ({ tabId, frameId }) => {

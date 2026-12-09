@@ -59,3 +59,82 @@ header {
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
+
+#mode {
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: #3e63dd;
+  white-space: nowrap;
+}
+
+#mode.watching {
+  background: #444;
+}
+
+#cursors {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.cursor {
+  position: absolute;
+  left: 0;
+  top: 0;
+  will-change: transform;
+}
+
+.tap {
+  position: absolute;
+  left: 0;
+  top: 0;
+}
+
+.tap .ring {
+  position: absolute;
+  left: -14px;
+  top: -14px;
+  width: 28px;
+  height: 28px;
+  border: 3px solid currentColor;
+  border-radius: 50%;
+  box-sizing: border-box;
+  animation: tap 900ms ease-out forwards;
+}
+
+.tap .name {
+  animation: fade 900ms ease-out forwards;
+}
+
+@keyframes tap {
+  from {
+    transform: scale(0.4);
+    opacity: 1;
+  }
+  to {
+    transform: scale(1.6);
+    opacity: 0;
+  }
+}
+
+@keyframes fade {
+  70% {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+.cursor .name,
+.tap .name {
+  position: absolute;
+  left: 14px;
+  top: 18px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  color: white;
+  font: 600 11px system-ui, sans-serif;
+  white-space: nowrap;
+}

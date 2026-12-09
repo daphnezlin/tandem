@@ -4,17 +4,20 @@ import {
   PEER_ID_LENGTH,
   encode,
   now,
+  type Cursor,
   type HostMessage,
   type SignalData,
   type SignalFromServer,
   type ViewerMessage,
 } from "@tandem/wire";
+import type { Anchor } from "@tandem/mirror";
 import { SERVER_URL } from "../../src/config.ts";
 import type { OffscreenRequest, RecorderMessage, Share, ToRecorder } from "../../src/messages.ts";
 
 const MAX_LOG = 1000;
 const HIGH_WATER = 8 * 1024 * 1024;
 const LOW_WATER = 1024 * 1024;
+const COLORS = ["#e5484d", "#3e63dd", "#30a46c", "#f76b15", "#8e4ec6", "#12a594", "#d6409f", "#ffb224"];
 
 type Link = {
   open(): boolean;
@@ -24,6 +27,7 @@ type Link = {
 };
 
 type Viewer = {
+  peer: string;
   link: Link;
   decoder: Decoder;
   relayDecoder?: Decoder;
@@ -42,13 +46,20 @@ class Session {
   private signals: Promise<void> = Promise.resolve();
   private stopped = false;
   private iceServers: RTCIceServer[] = ICE_SERVERS;
+  private cursors = new Map<string, Cursor>();
+  private names = new Map<string, { name: string; color: string }>();
+  private guests = 0;
   recorder: Browser.runtime.Port | null = null;
 
-  constructor(readonly share: Share) {
+  constructor(public share: Share) {
     this.connect();
   }
 
   fromRecorder(message: RecorderMessage) {
+    if (message.type === "pointer") {
+      this.moveCursor("host", message.anchor);
+      return;
+    }
     if (message.type === "snapshot") {
       this.snapshot = message;
       this.log = [];
@@ -80,6 +91,32 @@ class Session {
       for (const peer of this.viewers.keys()) this.drop(peer);
       this.socket?.close(1000, "Stopped");
     });
+  }
+
+  setControl(allowed: boolean) {
+    this.share = { ...this.share, control: allowed };
+    this.broadcast({ type: "control", allowed });
+  }
+
+  private identity(peer: string) {
+    let known = this.names.get(peer);
+    if (!known) {
+      known = peer === "host" ? { name: "Host", color: "#111" } : { name: `Guest ${++this.guests}`, color: COLORS[this.guests % COLORS.length]! };
+      this.names.set(peer, known);
+    }
+    return known;
+  }
+
+  private moveCursor(peer: string, anchor: Anchor | null) {
+    if (!anchor) {
+      if (!this.cursors.delete(peer)) return;
+      this.broadcast({ type: "cursor-gone", peer });
+    } else {
+      const cursor: Cursor = { peer, ...this.identity(peer), id: anchor.id, fx: anchor.fx, fy: anchor.fy };
+      this.cursors.set(peer, cursor);
+      this.broadcast({ type: "cursor", cursor });
+    }
+    this.toRecorder({ type: "cursors", cursors: [...this.cursors.values()].filter((cursor) => cursor.peer !== "host") });
   }
 
   private toRecorder(message: ToRecorder) {
@@ -117,6 +154,7 @@ class Session {
 
   private addViewer(peer: string, link: Link, connection?: RTCPeerConnection): Viewer {
     const viewer: Viewer = {
+      peer,
       link,
       connection,
       ready: false,
@@ -203,6 +241,8 @@ class Session {
     if (!viewer) return;
     this.viewers.delete(peer);
     viewer.link.close();
+    this.moveCursor(peer, null);
+    this.toRecorder({ type: "leave", peer });
   }
 
   private fromViewer(viewer: Viewer, message: ViewerMessage) {
@@ -211,6 +251,17 @@ class Session {
     } else if (message.type === "resync") {
       if (this.snapshot) this.catchUp(viewer);
       else this.toRecorder({ type: "resync" });
+    } else if (message.type === "pointer") {
+      this.moveCursor(viewer.peer, message.anchor);
+      if (!this.share.control) return;
+      if (message.anchor) this.toRecorder({ type: "control", peer: viewer.peer, action: { kind: "hover", ...message.anchor } });
+      else this.toRecorder({ type: "leave", peer: viewer.peer });
+    } else if (message.type === "tap") {
+      const cursor: Cursor = { peer: viewer.peer, ...this.identity(viewer.peer), ...message.anchor };
+      this.broadcast({ type: "tap", cursor });
+      this.toRecorder({ type: "tap", cursor });
+    } else if (message.type === "control") {
+      if (this.share.control) this.toRecorder({ type: "control", peer: viewer.peer, action: message.action });
     }
   }
 
@@ -250,6 +301,8 @@ class Session {
     const history: HostMessage[] = this.snapshot
       ? [this.snapshot, ...this.log.map((message) => ({ ...message, replay: true }))]
       : [{ type: "waiting" }];
+    history.push({ type: "control", allowed: this.share.control });
+    for (const cursor of this.cursors.values()) history.push({ type: "cursor", cursor });
     const encoded = history.map((message) => encode(message));
     this.queue = this.queue.then(async () => {
       for (const frames of encoded) this.write(viewer, await frames);
@@ -267,6 +320,8 @@ browser.runtime.onMessage.addListener((request: OffscreenRequest) => {
   } else if (request.type === "stop") {
     sessions.get(request.tabId)?.stop();
     sessions.delete(request.tabId);
+  } else if (request.type === "control") {
+    sessions.get(request.tabId)?.setControl(request.allowed);
   }
   return Promise.resolve(true);
 });

@@ -5,6 +5,8 @@ const button = document.querySelector<HTMLButtonElement>("#toggle")!;
 const linkRow = document.querySelector<HTMLDivElement>("#link")!;
 const url = document.querySelector<HTMLInputElement>("#url")!;
 const copy = document.querySelector<HTMLButtonElement>("#copy")!;
+const controlRow = document.querySelector<HTMLLabelElement>("#control-row")!;
+const control = document.querySelector<HTMLInputElement>("#control")!;
 
 const ask = <T>(request: Request) => browser.runtime.sendMessage(request) as Promise<T>;
 
@@ -17,6 +19,8 @@ const render = (share: Share | null) => {
   button.classList.toggle("stop", Boolean(share));
   button.disabled = false;
   linkRow.hidden = !share;
+  controlRow.hidden = !share;
+  control.checked = share?.control ?? false;
   url.value = share?.link ?? "";
 };
 
@@ -31,6 +35,10 @@ if (tabId === undefined || !tab?.url?.startsWith("http")) {
 } else {
   let share = await ask<Share | null>({ type: "status", tabId });
   render(share);
+  control.addEventListener("change", async () => {
+    share = await ask<Share | null>({ type: "control", tabId, allowed: control.checked });
+    render(share);
+  });
   button.addEventListener("click", async () => {
     button.disabled = true;
     try {
