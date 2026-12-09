@@ -1,8 +1,8 @@
-import { Room } from "./room.ts";
+import { Room, type Env as RoomEnv } from "./room.ts";
 
 export { Room };
 
-interface Env {
+interface Env extends RoomEnv {
   ROOMS: DurableObjectNamespace<Room>;
   ASSETS: Fetcher;
 }

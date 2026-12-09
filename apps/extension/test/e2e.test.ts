@@ -182,6 +182,91 @@ describe("sharing a tab over WebRTC", () => {
     await friend.close();
   });
 
+  it("falls back to the relay when a direct connection is blocked", async () => {
+    const host = await open();
+    const link = await share(host);
+    const strict = await chromium.launch({ executablePath: process.env.CHROME_PATH });
+    const blocked = await strict.newContext();
+    await blocked.addInitScript(() => {
+      const Original = RTCPeerConnection;
+      window.RTCPeerConnection = class extends Original {
+        constructor(config?: RTCConfiguration) {
+          super({ ...config, iceServers: [], iceTransportPolicy: "relay" });
+        }
+      };
+    });
+    const viewer = await watch(link, blocked);
+    await expect.poll(() => viewer.page.locator("#status").textContent(), { timeout: 20_000 }).toBe("Live, relayed");
+    expect(await viewer.mirror.locator("h1").textContent()).toBe("Page A");
+
+    await host.evaluate(() => {
+      const li = document.createElement("li");
+      li.textContent = "through the relay";
+      document.getElementById("list")!.append(li);
+    });
+    await expect.poll(() => viewer.mirror.locator("#list li").last().textContent()).toBe("through the relay");
+    await strict.close();
+  });
+
+  it("starts on the relay and switches to direct once it connects", async () => {
+    const host = await open();
+    const link = await share(host);
+    const slow = await chromium.launch({ executablePath: process.env.CHROME_PATH });
+    const delayed = await slow.newContext();
+    await delayed.addInitScript(() => {
+      const setRemote = RTCPeerConnection.prototype.setRemoteDescription as (description?: RTCSessionDescriptionInit) => Promise<void>;
+      Object.defineProperty(RTCPeerConnection.prototype, "setRemoteDescription", {
+        value: async function (this: RTCPeerConnection, description?: RTCSessionDescriptionInit) {
+          await new Promise((done) => setTimeout(done, 5000));
+          return setRemote.call(this, description);
+        },
+      });
+    });
+    const viewer = await watch(link, delayed);
+    await expect.poll(() => viewer.page.locator("#status").textContent(), { timeout: 10_000 }).toBe("Live, relayed");
+    await expect.poll(() => viewer.page.locator("#status").textContent(), { timeout: 20_000 }).toBe("Live");
+    expect(await viewer.page.evaluate(() => (window as unknown as { tandem: { upgraded: number } }).tandem.upgraded)).toBe(1);
+
+    await host.evaluate(() => {
+      const li = document.createElement("li");
+      li.textContent = "after the switch";
+      document.getElementById("list")!.append(li);
+    });
+    await expect.poll(() => viewer.mirror.locator("#list li").last().textContent()).toBe("after the switch");
+    expect(await viewer.mirror.locator("#list li").count()).toBe(2);
+    await slow.close();
+  });
+
+  it("measures latency through the relay", async () => {
+    const host = await open();
+    const link = await share(host);
+    const friend = await chromium.launch({ executablePath: process.env.CHROME_PATH });
+    const viewer = await watch(`${link}?relay`, await friend.newContext());
+    await expect.poll(() => viewer.page.locator("#status").textContent(), { timeout: 15_000 }).toBe("Live, relayed");
+    await host.bringToFront();
+    await new Promise((done) => setTimeout(done, 2500));
+    for (let i = 0; i < 40; i++) {
+      await host.evaluate((n) => {
+        const li = document.createElement("li");
+        li.textContent = `tick ${n}`;
+        document.getElementById("list")!.append(li);
+      }, i);
+      await new Promise((done) => setTimeout(done, 50));
+    }
+    await expect.poll(() => viewer.mirror.locator("#list li").count()).toBe(41);
+    const latencies = await viewer.page.evaluate(() => (window as unknown as { tandem: { latencies: number[] } }).tandem.latencies);
+    const sorted = [...latencies].sort((a, b) => a - b);
+    console.log(`relay latency p50 ${sorted[Math.floor(sorted.length / 2)]!.toFixed(1)} ms`);
+    expect(latencies.length).toBeGreaterThan(10);
+    await friend.close();
+  });
+
+  it("shows sharing ended for a room that does not exist", async () => {
+    const page = await context.newPage();
+    await page.goto(`${SERVER}/r/nobodyIsSharingThisRoom`);
+    await expect.poll(() => page.locator("#status").textContent()).toBe("Sharing ended");
+  });
+
   it("tells viewers when sharing stops", async () => {
     const host = await open();
     const link = await share(host);

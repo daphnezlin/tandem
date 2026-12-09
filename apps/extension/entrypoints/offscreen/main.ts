@@ -1,6 +1,7 @@
 import {
   Decoder,
   ICE_SERVERS,
+  PEER_ID_LENGTH,
   encode,
   now,
   type HostMessage,
@@ -15,9 +16,18 @@ const MAX_LOG = 1000;
 const HIGH_WATER = 8 * 1024 * 1024;
 const LOW_WATER = 1024 * 1024;
 
+type Link = {
+  open(): boolean;
+  send(frame: Uint8Array): void;
+  buffered(): number;
+  close(): void;
+};
+
 type Viewer = {
-  connection: RTCPeerConnection;
-  channel: RTCDataChannel;
+  link: Link;
+  decoder: Decoder;
+  relayDecoder?: Decoder;
+  connection?: RTCPeerConnection;
   ready: boolean;
   behind: boolean;
 };
@@ -31,6 +41,7 @@ class Session {
   private queue: Promise<void> = Promise.resolve();
   private signals: Promise<void> = Promise.resolve();
   private stopped = false;
+  private iceServers: RTCIceServer[] = ICE_SERVERS;
   recorder: Browser.runtime.Port | null = null;
 
   constructor(readonly share: Share) {
@@ -79,10 +90,17 @@ class Session {
     const { room, token } = this.share;
     const base = SERVER_URL.replace(/^http/, "ws");
     const socket = new WebSocket(`${base}/api/rooms/${room}/ws?role=host&token=${token}`);
+    socket.binaryType = "arraybuffer";
     this.socket = socket;
     socket.onmessage = ({ data }) => {
+      if (data instanceof ArrayBuffer) {
+        this.fromRelay(data);
+        return;
+      }
       const message = JSON.parse(data as string) as SignalFromServer;
-      if (message.type === "join") this.join(message.peer);
+      if (message.type === "hello") this.iceServers = message.iceServers;
+      else if (message.type === "join") this.join(message.peer);
+      else if (message.type === "relay") this.relay(message.peer);
       else if (message.type === "leave") this.drop(message.peer);
       else if (message.type === "signal") {
         this.signals = this.signals.then(() => this.onSignal(message.from, message.data)).catch(() => {});
@@ -97,53 +115,94 @@ class Session {
     if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify({ type: "signal", to, data }));
   }
 
+  private addViewer(peer: string, link: Link, connection?: RTCPeerConnection): Viewer {
+    const viewer: Viewer = {
+      link,
+      connection,
+      ready: false,
+      behind: false,
+      decoder: new Decoder((message) => this.fromViewer(viewer, message as ViewerMessage)),
+    };
+    this.viewers.set(peer, viewer);
+    return viewer;
+  }
+
   private join(peer: string) {
     const existing = this.viewers.get(peer);
-    if (existing && existing.connection.connectionState !== "failed" && existing.connection.connectionState !== "closed") return;
+    if (existing?.connection && !["failed", "closed"].includes(existing.connection.connectionState)) return;
     this.drop(peer);
-    const connection = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+    const connection = new RTCPeerConnection({ iceServers: this.iceServers });
     const channel = connection.createDataChannel("dom", { ordered: true });
     channel.binaryType = "arraybuffer";
     channel.bufferedAmountLowThreshold = LOW_WATER;
-    const viewer: Viewer = { connection, channel, ready: false, behind: false };
-    this.viewers.set(peer, viewer);
+    const direct: Link = {
+      open: () => channel.readyState === "open",
+      send: (frame) => channel.send(frame as Uint8Array<ArrayBuffer>),
+      buffered: () => channel.bufferedAmount,
+      close: () => {
+        channel.close();
+        connection.close();
+      },
+    };
+    const viewer = this.addViewer(peer, direct, connection);
 
     connection.onicecandidate = ({ candidate }) => {
       if (candidate) this.signal(peer, { candidate: candidate.toJSON() });
     };
-    connection.onconnectionstatechange = () => {
-      if (connection.connectionState === "failed") this.drop(peer);
-    };
-    channel.onopen = () => this.catchUp(viewer);
-    channel.onbufferedamountlow = () => {
-      if (!viewer.behind) return;
+    channel.onopen = () => {
+      viewer.link = direct;
       viewer.behind = false;
       this.catchUp(viewer);
     };
-    const decoder = new Decoder((message) => this.fromViewer(viewer, message as ViewerMessage));
-    channel.onmessage = ({ data }) => decoder.push(data as ArrayBuffer);
+    channel.onbufferedamountlow = () => this.caughtUp(viewer);
+    channel.onmessage = ({ data }) => viewer.decoder.push(data as ArrayBuffer);
 
     this.signals = this.signals
       .then(async () => {
         await connection.setLocalDescription();
         this.signal(peer, { description: connection.localDescription!.toJSON() });
       })
-      .catch(() => this.drop(peer));
+      .catch(() => {});
+  }
+
+  private relay(peer: string) {
+    const prefix = new TextEncoder().encode(peer.padEnd(PEER_ID_LENGTH));
+    const link: Link = {
+      open: () => this.socket?.readyState === WebSocket.OPEN,
+      send: (frame) => {
+        const addressed = new Uint8Array(PEER_ID_LENGTH + frame.length);
+        addressed.set(prefix);
+        addressed.set(frame, PEER_ID_LENGTH);
+        this.socket!.send(addressed);
+      },
+      buffered: () => this.socket?.bufferedAmount ?? 0,
+      close: () => {},
+    };
+    const existing = this.viewers.get(peer);
+    if (existing?.connection && existing.link.open()) return;
+    const viewer = existing ?? this.addViewer(peer, link);
+    viewer.link = existing?.connection ? { ...link, close: existing.link.close } : link;
+    viewer.relayDecoder = new Decoder((message) => this.fromViewer(viewer, message as ViewerMessage));
+    this.catchUp(viewer);
+  }
+
+  private fromRelay(data: ArrayBuffer) {
+    const peer = new TextDecoder().decode(data.slice(0, PEER_ID_LENGTH)).trim();
+    this.viewers.get(peer)?.relayDecoder?.push(data.slice(PEER_ID_LENGTH));
   }
 
   private async onSignal(peer: string, data: SignalData) {
-    const viewer = this.viewers.get(peer);
-    if (!viewer) return;
-    if ("description" in data) await viewer.connection.setRemoteDescription(data.description);
-    else await viewer.connection.addIceCandidate(data.candidate).catch(() => {});
+    const connection = this.viewers.get(peer)?.connection;
+    if (!connection) return;
+    if ("description" in data) await connection.setRemoteDescription(data.description);
+    else await connection.addIceCandidate(data.candidate).catch(() => {});
   }
 
   private drop(peer: string) {
     const viewer = this.viewers.get(peer);
     if (!viewer) return;
     this.viewers.delete(peer);
-    viewer.channel.close();
-    viewer.connection.close();
+    viewer.link.close();
   }
 
   private fromViewer(viewer: Viewer, message: ViewerMessage) {
@@ -156,12 +215,26 @@ class Session {
   }
 
   private write(viewer: Viewer, frames: Uint8Array[]) {
-    if (viewer.channel.readyState !== "open") return;
-    for (const frame of frames) viewer.channel.send(frame as Uint8Array<ArrayBuffer>);
-    if (viewer.channel.bufferedAmount > HIGH_WATER) {
+    if (!viewer.link.open()) return;
+    for (const frame of frames) viewer.link.send(frame);
+    if (viewer.link.buffered() > HIGH_WATER && !viewer.behind) {
       viewer.ready = false;
       viewer.behind = true;
+      if (!viewer.connection) this.waitForDrain(viewer);
     }
+  }
+
+  private waitForDrain(viewer: Viewer) {
+    setTimeout(() => {
+      if (viewer.link.buffered() > LOW_WATER) this.waitForDrain(viewer);
+      else this.caughtUp(viewer);
+    }, 100);
+  }
+
+  private caughtUp(viewer: Viewer) {
+    if (!viewer.behind) return;
+    viewer.behind = false;
+    this.catchUp(viewer);
   }
 
   private broadcast(message: HostMessage) {
@@ -174,7 +247,9 @@ class Session {
 
   private catchUp(viewer: Viewer) {
     viewer.ready = false;
-    const history = this.snapshot ? [this.snapshot, ...this.log] : [{ type: "waiting" } satisfies HostMessage];
+    const history: HostMessage[] = this.snapshot
+      ? [this.snapshot, ...this.log.map((message) => ({ ...message, replay: true }))]
+      : [{ type: "waiting" }];
     const encoded = history.map((message) => encode(message));
     this.queue = this.queue.then(async () => {
       for (const frames of encoded) this.write(viewer, await frames);

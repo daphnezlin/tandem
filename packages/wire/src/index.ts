@@ -2,7 +2,7 @@ import type { Batch, Snapshot } from "@tandem/mirror";
 
 export type HostMessage =
   | { type: "snapshot"; snapshot: Snapshot; since: number }
-  | { type: "batch"; batch: Batch; since: number }
+  | { type: "batch"; batch: Batch; since: number; replay?: boolean }
   | { type: "pong"; sent: number; host: number }
   | { type: "waiting" }
   | { type: "ended" };
@@ -10,20 +10,25 @@ export type HostMessage =
 export type ViewerMessage = { type: "ping"; sent: number } | { type: "resync" };
 
 export type SignalFromServer =
-  | { type: "welcome"; peer: string; host: boolean }
+  | { type: "hello"; iceServers: RTCIceServer[] }
+  | { type: "welcome"; peer: string; host: boolean; iceServers: RTCIceServer[] }
   | { type: "join"; peer: string }
   | { type: "leave"; peer: string }
   | { type: "signal"; from: string; data: SignalData }
+  | { type: "relay"; peer: string }
   | { type: "host-left" }
+  | { type: "ended" }
   | { type: "host-back" };
 
-export type SignalToServer = { type: "signal"; to: string; data: SignalData };
+export type SignalToServer = { type: "signal"; to: string; data: SignalData } | { type: "relay" };
+
+export const PEER_ID_LENGTH = 36;
 
 export type SignalData = { description: RTCSessionDescriptionInit } | { candidate: RTCIceCandidateInit };
 
 export const ICE_SERVERS: RTCIceServer[] = [{ urls: "stun:stun.cloudflare.com:3478" }];
 
-export const now = () => performance.timeOrigin + performance.now();
+export const now = () => Date.now();
 
 const CHUNK = 64 * 1024;
 const COMPRESS_OVER = 1024;

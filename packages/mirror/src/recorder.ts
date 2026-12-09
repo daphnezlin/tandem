@@ -146,7 +146,7 @@ export class ChangeRecorder {
   }
 
   private scheduleFlush(): void {
-    this.since ??= performance.timeOrigin + performance.now();
+    this.since ??= Date.now();
     if (this.scheduled) return;
     this.scheduled = true;
     (this.options.schedule ?? defaultSchedule)(() => {
@@ -162,7 +162,7 @@ export class ChangeRecorder {
   flush(): Batch | null {
     const records = this.pending.concat(this.observer.takeRecords());
     this.pending = [];
-    const since = this.since ?? performance.timeOrigin + performance.now();
+    const since = this.since ?? Date.now();
     this.since = null;
     if (
       records.length === 0 &&
