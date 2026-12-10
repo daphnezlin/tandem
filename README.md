@@ -14,7 +14,7 @@ No installs for viewers, no screen sharing, no site integration. It works on sit
 - **Live, not a video.** Viewers get the actual page (real text, real layout, crisp at any zoom), rebuilt from the host's DOM as it changes.
 - **Shared control.** Tick "Let viewers click and type" and viewers can click links, fill in forms, search and open hover menus on the host's tab. Off by default, and password fields are always off limits.
 - **Cursors and taps.** Everyone sees everyone's cursor with a name. Taps from phones show up as a ring.
-- **Follow mode.** Viewers scroll with the host until they scroll on their own, and one button snaps them back.
+- **Follow mode.** Viewers scroll with the host, including inside scrollable panels, until they scroll on their own, and one button snaps them back.
 - **Works on bad networks.** Direct peer to peer when possible, relayed through Cloudflare when a network blocks that, and it switches back to direct if it can.
 
 ## Numbers
@@ -70,10 +70,11 @@ pnpm --filter @tandem/extension build
 ### Recording the page
 
 - **Snapshot.** Every node gets a numeric id. The page is serialized as a tree with absolute URLs, current form values, and no scripts or inline event handlers. Password and card fields are masked before anything leaves the page.
+- **Background tabs.** Changes are normally flushed once per animation frame. Chrome throttles timers in background tabs down to about once a minute, so when the shared tab is hidden the recorder flushes through a `MessageChannel` instead, which isn't throttled, and anything waiting for a frame is sent the moment the tab gets hidden. Otherwise switching away from the shared tab made viewers lag by up to a minute.
 - **Change stream.** A `MutationObserver` collects changes, and each flush reduces them to their net effect. Nodes added and removed in the same flush disappear, repeated attribute and text changes collapse into one op, and moved nodes are removed and re-added. New subtrees go out in reverse document order so every insert's `before` sibling already exists on the viewer.
 - **Styles added by JavaScript.** Libraries like emotion and styled-components insert rules with `insertRule`, so the `<style>` tag looks empty in the DOM. The recorder reads those rules from the CSSOM in the snapshot and streams later `insertRule` and `deleteRule` calls.
 - **Shadow DOM.** Open shadow roots are serialized with their host and observed like the rest of the page, including roots attached later. Constructed stylesheets in `adoptedStyleSheets` are sent once each and shared by id, so a page with a thousand components using the same sheet only sends it once.
-- **Media.** Play state and position of `<video>` and `<audio>` are copied. Viewer media is always muted.
+- **Media.** Play state and position of `<video>` and `<audio>` are copied. Viewer media is always muted and plays inline, and a paused video gets played and paused once so iPhones show its first frame instead of nothing.
 
 ### The extension
 
@@ -93,8 +94,14 @@ If you'd rather use a TURN relay, create a TURN key under Realtime in the Cloudf
 
 - **Isolation.** The mirror lives in an iframe whose Content Security Policy is `script-src 'none'` with no frames, objects, workers or form targets, so nothing from the site can run on the viewer's side even if something slipped past the serializer. I first used a sandbox with scripts turned off, but Safari then also refuses to run the viewer's own event listeners on that frame, so taps from iPhones did nothing. A test injects a script, an inline handler, a `javascript:` link and an iframe into the mirror and checks none of them run or load.
 - **Ordering.** Batches are applied in order, and a skipped one is detected by its sequence number so the viewer can ask for a fresh snapshot.
-- **Follow mode.** The host's scroll position is sent as an element plus how far its top is from the top of the screen, not as a pixel offset, so viewers land on the same content even if their fonts make the page a bit taller. Fixed and sticky headers are skipped when picking that element since they don't move.
+- **Follow mode.** The host's scroll position is sent as an element plus how far its top is from the top of the screen, not as a pixel offset, so viewers land on the same content even if their fonts make the page a bit taller. Fixed and sticky headers are skipped when picking that element since they don't move. Scrollable boxes inside the page (chat panels, sidebars) send their own scroll position by node id, and people who join late get the current positions too.
 - **Names.** Each viewer tab keeps a random client id in session storage, so reconnecting or reloading keeps the same guest name and color.
+
+### Fonts
+
+Browsers only let a page use a font from another origin if the font server allows it, and plenty of sites serve fonts that only work on their own domain. On the viewer's origin they'd fall back to a default font and icon fonts would show empty boxes. So the viewer page has a service worker that catches the mirror's font requests and asks the host for them over the same connection. The host fetches the font from inside the shared page first, so the request looks exactly like the page loading its own font (same origin, cookies and referrer), and only falls back to fetching from the extension if that fails. When a font can't be fetched, the reason shows up in the viewer's console.
+
+Fetching from the host means it also works for fonts behind a login or on a company network, but it also means a viewer could ask the host's browser to fetch anything. So the host only fetches URLs its page already loaded or declared as a font itself (checked against the page's resource timing entries and the `@font-face` rules in its own stylesheets, since heavy pages fill up the browser's list of loaded files), only over http or https, and only passes it on if the bytes start with a real font signature. A test makes a viewer ask for a font the page never loaded and checks the host never requests it.
 
 ### Shared control
 
@@ -113,7 +120,7 @@ pnpm test
 ```
 
 - **Engine tests** run in real Chromium with Vitest browser mode. The property test generates random batches of DOM mutations (inserts, removals, moves between parents, attribute and text changes, script nodes, shadow roots attached mid-batch) and checks the mirror matches the host exactly after every flush. Every bug it found is kept as a fixed case in `test/regressions.test.ts`.
-- **End to end tests** build the extension, start the real Worker with Wrangler, load the extension into Chromium, share local pages and watch them over WebRTC from separate browsers. They cover DOM changes, injected CSS, shadow roots, form input, navigation, the back button, late joiners, stopping, follow mode, names surviving a reload, shared control (clicks, typing, Enter, hover menus, the password rule, turning control off), cursors and taps, isolation, latency, falling back to the relay when WebRTC is blocked, and switching from relay to direct when it's slow. One test runs the viewer in WebKit, Safari's engine.
+- **End to end tests** build the extension, start the real Worker with Wrangler, load the extension into Chromium, share local pages and watch them over WebRTC from separate browsers. They cover the font proxy and its safety check, following scroll inside boxes, DOM changes, injected CSS, shadow roots, form input, navigation, the back button, late joiners, stopping, follow mode, names surviving a reload, shared control (clicks, typing, Enter, hover menus, the password rule, turning control off), cursors and taps, isolation, latency, falling back to the relay when WebRTC is blocked, and switching from relay to direct when it's slow. One test runs the viewer in WebKit, Safari's engine.
 
 ## Benchmark
 
@@ -124,14 +131,14 @@ pnpm bench --sites my-sites.txt --seconds 20 --runs 5
 
 For every site in `bench/sites.txt` it loads the page, starts recording, scrolls for a while, rebuilds the page in a second tab from the snapshot and the recorded batches, and compares screenshots. Media is paused and animations are frozen on both sides first so timing doesn't count as a difference. Each site runs three times and the median is reported, since ads and live content make single runs noisy. It reports visual fidelity, snapshot time and size, mutation records vs emitted ops, and bandwidth per minute. Results go to `bench/results/`.
 
-The viewer loads fonts through a proxy that adds CORS headers (turn it off with `--no-proxy`), standing in for an asset proxy the extension doesn't have yet.
+The viewer loads fonts through a proxy that adds CORS headers (turn it off with `--no-proxy`), which does the same job as the extension's font proxy without needing a live connection.
 
 ## What doesn't work yet
 
 - Canvas and WebGL content (Figma's editor, Stripe's animated backgrounds) and DRM video.
 - Iframes and embeds show up empty.
-- Some fonts and icons that refuse to load from another origin.
-- Scrollable boxes inside a page (a chat panel, a code editor) don't follow, only the page itself.
+- Fonts added with JavaScript (the `FontFace` API) instead of CSS aren't mirrored.
+- Images that refuse to load on other sites (rare) still show up broken, since the proxy only handles fonts so far.
 - Sites that only accept real user input ignore remote clicks.
 - `chrome://` pages and the Chrome Web Store can't be shared.
 

@@ -5,7 +5,10 @@ export type RecorderMessage =
   | { type: "snapshot"; snapshot: Snapshot; since: number }
   | { type: "batch"; batch: Batch; since: number }
   | { type: "pointer"; anchor: Anchor | null }
-  | { type: "scroll"; position: ScrollPosition };
+  | { type: "scroll"; position: ScrollPosition }
+  | { type: "asset-data"; id: number; ok: true; data: string }
+  | { type: "asset-data"; id: number; ok: false; reason: string; loaded: boolean }
+  | { type: "box-scroll"; id: number; top: number; left: number };
 
 export type ToRecorder =
   | { type: "resync" }
@@ -13,7 +16,8 @@ export type ToRecorder =
   | { type: "control"; peer: string; action: ControlAction }
   | { type: "leave"; peer: string }
   | { type: "cursors"; cursors: Cursor[] }
-  | { type: "tap"; cursor: Cursor };
+  | { type: "tap"; cursor: Cursor }
+  | { type: "fetch-asset"; id: number; url: string };
 
 export type Share = { tabId: number; room: string; token: string; link: string; control: boolean };
 

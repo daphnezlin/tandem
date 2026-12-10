@@ -3,7 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { chromium, webkit, type BrowserContext, type Frame, type Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { WxtBrowser } from "wxt/browser";
@@ -12,7 +12,14 @@ declare const chrome: WxtBrowser;
 
 const rows = Array.from({ length: 300 }, (_, i) => `<p id="r${i}" style="height:${30 + (i % 9)}px;margin:0">row ${i}</p>`).join("");
 
+const font = readFileSync(resolve(import.meta.dirname, "fixtures/wide.ttf"));
+const requested: { path: string; origin: string }[] = [];
+
 const pages: Record<string, string> = {
+  "/icons.css": `@font-face { font-family: TandemIcons; src: url(fonts/icons.woff) format("woff"), url(fonts/icons.ttf) format("truetype"); }`,
+  "/g": `<!doctype html><html><head><link rel="stylesheet" href="/icons.css"></head><body><span id="w" style="font: 20px TandemIcons, monospace">xxx</span></body></html>`,
+  "/f": `<!doctype html><html><head><style>@font-face { font-family: TandemTest; src: url(/wide.ttf); }</style></head><body><span id="w" style="font: 20px TandemTest, monospace">xxx</span></body></html>`,
+  "/box": `<!doctype html><html><body><div id="box" style="height:200px;overflow:auto">${rows}</div></body></html>`,
   "/long": `<!doctype html><html><body style="margin:0"><header style="position:sticky;top:0;height:60px;background:#eee">menu</header>${rows}</body></html>`,
   "/a": `<!doctype html><html><head><style id="s"></style></head><body><h1>Page A</h1><ul id="list"><li>one</li></ul><div id="host"></div><a id="next" href="/b">next</a></body></html>`,
   "/b": `<!doctype html><html><body><h1>Page B</h1><input id="name"></body></html>`,
@@ -71,7 +78,24 @@ beforeAll(async () => {
   await waitFor(SERVER);
 
   site = createServer((req, res) => {
-    const body = pages[new URL(req.url ?? "/", "http://x").pathname];
+    const path = new URL(req.url ?? "/", "http://x").pathname;
+    requested.push({ path, origin: String(req.headers.origin ?? "") });
+    if (path.endsWith(".woff")) {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    if (path.endsWith(".ttf")) {
+      res.writeHead(200, { "content-type": "font/ttf" });
+      res.end(font);
+      return;
+    }
+    if (path.endsWith(".css")) {
+      res.writeHead(200, { "content-type": "text/css" });
+      res.end(pages[path]);
+      return;
+    }
+    const body = pages[path];
     res.writeHead(body ? 200 : 404, { "content-type": "text/html" });
     res.end(body ?? "");
   });
@@ -132,10 +156,13 @@ async function share(host: Page): Promise<string> {
 async function watch(link: string, from: BrowserContext = context): Promise<{ page: Page; mirror: Frame }> {
   const page = await from.newPage();
   await page.goto(link);
-  await page.waitForLoadState();
-  const mirror = page.frames().find((f) => f !== page.mainFrame());
+  return { page, mirror: await mirrorOf(page) };
+}
+
+async function mirrorOf(page: Page): Promise<Frame> {
+  const mirror = await (await page.waitForSelector("#frame", { state: "attached" })).contentFrame();
   if (!mirror) throw new Error("viewer has no frame");
-  return { page, mirror };
+  return mirror;
 }
 
 describe("shared control", () => {
@@ -284,6 +311,78 @@ describe("shared control", () => {
   });
 });
 
+describe("asset proxy", () => {
+  it("gets fonts the viewer isn't allowed to load from the host instead", async () => {
+    const host = await open("/f");
+    await host.evaluate(() => document.fonts.ready);
+    const hostWidth = await host.locator("#w").evaluate((el) => el.getBoundingClientRect().width);
+    expect(hostWidth).toBeGreaterThan(100);
+    const link = await share(host);
+    const friend = await chromium.launch({ executablePath: process.env.CHROME_PATH });
+    const viewer = await watch(link, await friend.newContext());
+    await expect.poll(() => viewer.mirror.locator("#w").count(), { timeout: 15_000 }).toBe(1);
+    await expect
+      .poll(() => viewer.mirror.locator("#w").evaluate((el) => Math.round(el.getBoundingClientRect().width)), { timeout: 10_000 })
+      .toBe(Math.round(hostWidth));
+    await friend.close();
+  });
+
+  it("works for fonts declared in a separate stylesheet with fallbacks", async () => {
+    const host = await open("/g");
+    await host.evaluate(() => document.fonts.ready);
+    const hostWidth = await host.locator("#w").evaluate((el) => el.getBoundingClientRect().width);
+    expect(hostWidth).toBeGreaterThan(100);
+    const link = await share(host);
+    const friend = await chromium.launch({ executablePath: process.env.CHROME_PATH });
+    const viewer = await watch(link, await friend.newContext());
+    await expect.poll(() => viewer.mirror.locator("#w").count(), { timeout: 15_000 }).toBe(1);
+    await expect
+      .poll(() => viewer.mirror.locator("#w").evaluate((el) => Math.round(el.getBoundingClientRect().width)), { timeout: 10_000 })
+      .toBe(Math.round(hostWidth));
+    await friend.close();
+  });
+
+  it("still finds fonts after the page's list of loaded files has filled up", async () => {
+    const host = await open("/g");
+    await host.evaluate(() => document.fonts.ready);
+    await host.evaluate(() => performance.clearResourceTimings());
+    const hostWidth = await host.locator("#w").evaluate((el) => el.getBoundingClientRect().width);
+    const link = await share(host);
+    const friend = await chromium.launch({ executablePath: process.env.CHROME_PATH });
+    const viewer = await watch(link, await friend.newContext());
+    await expect.poll(() => viewer.mirror.locator("#w").count(), { timeout: 15_000 }).toBe(1);
+    await expect
+      .poll(() => viewer.mirror.locator("#w").evaluate((el) => Math.round(el.getBoundingClientRect().width)), { timeout: 10_000 })
+      .toBe(Math.round(hostWidth));
+    await friend.close();
+  });
+
+  it("refuses to fetch anything the host page didn't load itself", async () => {
+    const host = await open("/f");
+    const link = await share(host);
+    const friend = await chromium.launch({ executablePath: process.env.CHROME_PATH });
+    const viewer = await watch(link, await friend.newContext());
+    await expect.poll(() => viewer.mirror.locator("#w").count(), { timeout: 15_000 }).toBe(1);
+    const secret = `${origin}/secret.ttf`;
+    const status = await viewer.page.evaluate(async (url) => {
+      const doc = (document.querySelector("#frame") as HTMLIFrameElement).contentDocument!;
+      const style = doc.createElement("style");
+      style.textContent = `@font-face { font-family: Secret; src: url(${url}); }`;
+      doc.head.append(style);
+      const face = [...doc.fonts].find((f) => f.family === "Secret")!;
+      try {
+        await face.load();
+        return face.status;
+      } catch {
+        return face.status;
+      }
+    }, secret);
+    expect(status).toBe("error");
+    expect(requested.filter((r) => r.path === "/secret.ttf" && r.origin !== SERVER)).toEqual([]);
+    await friend.close();
+  });
+});
+
 describe("follow mode", () => {
   const topOf = (target: Page | Frame, selector: string) => target.locator(selector).evaluate((el) => Math.round(el.getBoundingClientRect().top));
 
@@ -314,6 +413,20 @@ describe("follow mode", () => {
     await friend.close();
   });
 
+  it("follows scrolling inside boxes on the page, including for people who join later", async () => {
+    const host = await open("/box");
+    const link = await share(host);
+    const friend = await chromium.launch({ executablePath: process.env.CHROME_PATH });
+    const first = await watch(link, await friend.newContext());
+    await expect.poll(() => first.mirror.locator("#box").count(), { timeout: 15_000 }).toBe(1);
+    await host.locator("#box").evaluate((el) => (el.scrollTop = 900));
+    await expect.poll(() => first.mirror.locator("#box").evaluate((el) => el.scrollTop)).toBe(900);
+
+    const late = await watch(link, await friend.newContext());
+    await expect.poll(() => late.mirror.locator("#box").evaluate((el) => el.scrollTop), { timeout: 15_000 }).toBe(900);
+    await friend.close();
+  });
+
   it("keeps a viewer's name when they reconnect", async () => {
     const host = await open("/c");
     const link = await share(host);
@@ -330,7 +443,7 @@ describe("follow mode", () => {
     const [before] = await names();
 
     await viewer.page.reload();
-    const mirror = viewer.page.frames().find((f) => f !== viewer.page.mainFrame())!;
+    const mirror = await mirrorOf(viewer.page);
     await expect.poll(() => mirror.locator("#count").count(), { timeout: 15_000 }).toBe(1);
     await mirror.locator("#menu-button").hover();
     await mirror.locator("#add").hover();

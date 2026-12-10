@@ -12,13 +12,16 @@ export type HostMessage =
   | { type: "cursor"; cursor: Cursor }
   | { type: "cursor-gone"; peer: string }
   | { type: "tap"; cursor: Cursor }
-  | { type: "scroll"; position: ScrollPosition };
+  | { type: "scroll"; position: ScrollPosition }
+  | { type: "asset"; id: number; ok: boolean; mime?: string; data?: string; reason?: string }
+  | { type: "box-scroll"; id: number; top: number; left: number };
 
 export type ViewerMessage =
   | { type: "ping"; sent: number }
   | { type: "resync" }
   | { type: "pointer"; anchor: Anchor | null }
   | { type: "tap"; anchor: Anchor }
+  | { type: "asset"; id: number; url: string }
   | { type: "control"; action: ControlAction };
 
 export type SignalFromServer =

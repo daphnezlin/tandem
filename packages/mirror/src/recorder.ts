@@ -21,15 +21,31 @@ export interface RecorderOptions extends SerializeOptions {
   schedule?: (flush: () => void) => void;
 }
 
-const defaultSchedule = (flush: () => void) => {
-  let done = false;
-  const run = () => {
-    if (done) return;
-    done = true;
-    flush();
+const defaultSchedule = (doc: Document) => {
+  const channel = new MessageChannel();
+  let pending: (() => void) | null = null;
+  channel.port1.onmessage = () => {
+    const run = pending;
+    pending = null;
+    run?.();
   };
-  requestAnimationFrame(run);
-  setTimeout(run, 100);
+  return (flush: () => void) => {
+    let done = false;
+    const run = () => {
+      if (done) return;
+      done = true;
+      doc.removeEventListener("visibilitychange", run);
+      flush();
+    };
+    if (doc.visibilityState === "hidden") {
+      pending = run;
+      channel.port2.postMessage(null);
+      return;
+    }
+    doc.addEventListener("visibilitychange", run);
+    requestAnimationFrame(run);
+    setTimeout(run, 100);
+  };
 };
 
 export class ChangeRecorder {
@@ -39,6 +55,7 @@ export class ChangeRecorder {
   private dirtyProps = new Set<Element>();
   private cssOps: { el: Element; op: { k: "cssInsert"; index: number; rule: string } | { k: "cssDelete"; index: number } }[] = [];
   private scheduled = false;
+  private scheduler: ((flush: () => void) => void) | null = null;
   private since: number | null = null;
   private seq = 0;
   private root: Element | null = null;
@@ -149,7 +166,8 @@ export class ChangeRecorder {
     this.since ??= Date.now();
     if (this.scheduled) return;
     this.scheduled = true;
-    (this.options.schedule ?? defaultSchedule)(() => {
+    this.scheduler ??= this.options.schedule ?? defaultSchedule(this.doc);
+    this.scheduler(() => {
       this.scheduled = false;
       this.flush();
     });

@@ -1,6 +1,7 @@
 import { ChangeRecorder, Controller, anchorFor, scrollPosition, type Anchor } from "@tandem/mirror";
 import { now } from "@tandem/wire";
 import type { RecorderMessage, ToRecorder } from "../src/messages.ts";
+import { declaredFonts, fetchBytes, toBase64 } from "../src/assets.ts";
 import { Overlay } from "../src/overlay.ts";
 
 const RUNNING = Symbol.for("tandem.recorder");
@@ -17,8 +18,30 @@ export default defineUnlistedScript(() => {
   let frozen = false;
   let port: Browser.runtime.Port;
   const overlay = new Overlay(() => recorder?.registry ?? null);
+  const loaded = new Set<string>();
+  performance.setResourceTimingBufferSize(5000);
+  const resources = new PerformanceObserver((list) => {
+    for (const entry of list.getEntries()) loaded.add(entry.name);
+  });
+  resources.observe({ type: "resource", buffered: true });
+  for (const entry of performance.getEntriesByType("resource")) loaded.add(entry.name);
+  const wasLoaded = (url: string) => {
+    if (loaded.has(url)) return true;
+    for (const entry of performance.getEntriesByName(url)) loaded.add(entry.name);
+    return loaded.has(url) || declaredFonts(document).has(url);
+  };
 
   const send = (message: RecorderMessage) => port.postMessage(message);
+
+  const fetchAsset = async (id: number, url: string) => {
+    if (!wasLoaded(url)) {
+      send({ type: "asset-data", id, ok: false, reason: "the page never loaded or declared it", loaded: false });
+      return;
+    }
+    const fetched = await fetchBytes(url, "same-origin");
+    if (fetched.ok) send({ type: "asset-data", id, ok: true, data: toBase64(fetched.bytes) });
+    else send({ type: "asset-data", id, ok: false, reason: fetched.reason, loaded: true });
+  };
 
   const begin = () => {
     recorder?.stop();
@@ -29,6 +52,23 @@ export default defineUnlistedScript(() => {
     controller = new Controller(recorder.registry);
     send({ type: "snapshot", snapshot: recorder.start(), since: now() });
     sendScroll();
+    for (const el of document.querySelectorAll("*")) {
+      if (el !== document.documentElement && el !== document.body && (el.scrollTop || el.scrollLeft)) sendBox(el);
+    }
+  };
+
+  const boxTimers = new Map<Element, ReturnType<typeof setTimeout>>();
+
+  const sendBox = (el: Element) => {
+    boxTimers.delete(el);
+    const id = recorder?.registry.get(el);
+    if (id !== undefined) send({ type: "box-scroll", id, top: el.scrollTop, left: el.scrollLeft });
+  };
+
+  const onBoxScroll = (event: Event) => {
+    const el = event.target;
+    if (!(el instanceof Element) || el === document.documentElement || boxTimers.has(el)) return;
+    boxTimers.set(el, setTimeout(() => sendBox(el), POINTER_MS));
   };
 
   let scrollTimer: ReturnType<typeof setTimeout> | undefined;
@@ -81,6 +121,7 @@ export default defineUnlistedScript(() => {
 
   addEventListener("pointermove", onPointerMove, { capture: true, passive: true });
   addEventListener("scroll", onScroll, { passive: true });
+  document.addEventListener("scroll", onBoxScroll, { capture: true, passive: true });
   document.documentElement.addEventListener("pointerleave", onPointerLeave);
 
   const end = () => {
@@ -89,8 +130,10 @@ export default defineUnlistedScript(() => {
     recorder = null;
     controller = null;
     overlay.remove();
+    resources.disconnect();
     removeEventListener("pointermove", onPointerMove, { capture: true });
     removeEventListener("scroll", onScroll);
+    document.removeEventListener("scroll", onBoxScroll, { capture: true });
     document.documentElement.removeEventListener("pointerleave", onPointerLeave);
     flags[RUNNING] = false;
   };
@@ -103,6 +146,7 @@ export default defineUnlistedScript(() => {
       else if (message.type === "leave") controller?.leave(message.peer);
       else if (message.type === "cursors") overlay.render(message.cursors);
       else if (message.type === "tap") overlay.tap(message.cursor);
+      else if (message.type === "fetch-asset") void fetchAsset(message.id, message.url);
       else if (message.type === "stop") {
         end();
         port.disconnect();

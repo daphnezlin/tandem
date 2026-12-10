@@ -21,7 +21,9 @@ import {
   type ViewerMessage,
 } from "@tandem/wire";
 
-const frame = document.querySelector<HTMLIFrameElement>("#frame")!;
+const frame = document.createElement("iframe");
+frame.id = "frame";
+frame.setAttribute("sandbox", "allow-same-origin allow-scripts");
 const stage = document.querySelector<HTMLElement>("#stage")!;
 const status = document.querySelector<HTMLElement>("#status")!;
 const url = document.querySelector<HTMLElement>("#url")!;
@@ -77,10 +79,25 @@ const percentile = (values: number[], p: number) => {
 
 const room = location.pathname.match(/^\/r\/([A-Za-z0-9_-]{16,64})$/)?.[1];
 
-await new Promise((resolve) => {
-  if (frame.contentDocument?.readyState === "complete" && frame.contentDocument.doctype) resolve(null);
-  else frame.addEventListener("load", resolve, { once: true });
-});
+const MIRROR_POLICY = "script-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'";
+
+const workerReady = (async () => {
+  if (!room || !("serviceWorker" in navigator)) return;
+  try {
+    await navigator.serviceWorker.register("/sw.js");
+    if (navigator.serviceWorker.controller) return;
+    await Promise.race([
+      new Promise((resolve) => navigator.serviceWorker.addEventListener("controllerchange", resolve, { once: true })),
+      new Promise((resolve) => setTimeout(resolve, 3000)),
+    ]);
+  } catch {}
+})();
+
+await workerReady;
+frame.srcdoc = `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="${MIRROR_POLICY}"></head><body></body></html>`;
+stage.prepend(frame);
+
+await new Promise((resolve) => frame.addEventListener("load", resolve, { once: true }));
 
 const doc = frame.contentDocument!;
 for (const type of ["auxclick", "submit"]) {
@@ -91,15 +108,24 @@ let control = false;
 let me = "";
 let following = true;
 let hostScroll: ScrollPosition | null = null;
+const hostBoxes = new Map<number, { top: number; left: number }>();
+
+const followBox = (id: number) => {
+  const box = hostBoxes.get(id);
+  const el = mirror.nodeOf(id);
+  if (box && el?.nodeType === Node.ELEMENT_NODE) (el as Element).scrollTo({ top: box.top, left: box.left, behavior: "instant" });
+};
 let followFrame = 0;
 
 const follow = () => {
   followFrame = 0;
-  if (following && hostScroll) applyScrollPosition(doc, hostScroll, (id) => mirror.nodeOf(id));
+  if (!following) return;
+  if (hostScroll) applyScrollPosition(doc, hostScroll, (id) => mirror.nodeOf(id));
+  for (const id of hostBoxes.keys()) followBox(id);
 };
 
 const followSoon = () => {
-  if (following && hostScroll && !followFrame) followFrame = requestAnimationFrame(follow);
+  if (following && (hostScroll || hostBoxes.size) && !followFrame) followFrame = requestAnimationFrame(follow);
 };
 
 const setFollowing = (on: boolean) => {
@@ -344,6 +370,25 @@ doc.addEventListener(
   true,
 );
 
+const primed = new WeakSet<HTMLVideoElement>();
+
+const primeVideos = () => {
+  for (const video of doc.querySelectorAll("video")) {
+    if (primed.has(video)) continue;
+    primed.add(video);
+    video.muted = true;
+    video.playsInline = true;
+    if (video.readyState >= 2) continue;
+    const stayPaused = video.paused;
+    void video
+      .play()
+      .then(() => {
+        if (stayPaused) video.pause();
+      })
+      .catch(() => {});
+  }
+};
+
 const showSnapshot = (snapshot: Snapshot) => {
   mirror.applySnapshot(snapshot);
   stats.snapshots++;
@@ -352,9 +397,40 @@ const showSnapshot = (snapshot: Snapshot) => {
   document.title = `Tandem ${new URL(snapshot.url).hostname}`;
   setStatus(relayed ? "Live, relayed" : "Live", true);
   status.title = relayReason;
+  primeVideos();
   hostScroll = null;
+  hostBoxes.clear();
   Object.assign(stats, { relayReason });
   fit();
+};
+
+const assetRequests = new Map<number, { port: MessagePort; url: string }>();
+let nextAsset = 1;
+
+navigator.serviceWorker?.addEventListener("message", (event) => {
+  const port = event.ports[0];
+  const data = event.data as { type?: string; url?: string };
+  if (data?.type !== "asset" || !port || typeof data.url !== "string") return;
+  const id = nextAsset++;
+  assetRequests.set(id, { port, url: data.url });
+  setTimeout(() => assetRequests.delete(id), 15000);
+  send({ type: "asset", id, url: data.url });
+});
+
+const answerAsset = (message: Extract<HostMessage, { type: "asset" }>) => {
+  const request = assetRequests.get(message.id);
+  assetRequests.delete(message.id);
+  if (!request) return;
+  const { port } = request;
+  if (!message.ok || !message.data) {
+    console.warn(`tandem couldn't get ${request.url} from the host: ${message.reason ?? "unknown"}`);
+    port.postMessage(null);
+    return;
+  }
+  const binary = atob(message.data);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  port.postMessage({ bytes: bytes.buffer, mime: message.mime }, [bytes.buffer]);
 };
 
 const onMessage = (message: HostMessage) => {
@@ -363,6 +439,7 @@ const onMessage = (message: HostMessage) => {
     if (!mirror.applyBatch(message.batch)) return;
     stats.batches++;
     followSoon();
+    primeVideos();
     if (message.replay) return;
     requestAnimationFrame(() => {
       if (offset === null) return;
@@ -383,6 +460,11 @@ const onMessage = (message: HostMessage) => {
     if (message.cursor.peer === me) return;
     cursors.set(message.cursor.peer, message.cursor);
     showCursors();
+  } else if (message.type === "asset") {
+    answerAsset(message);
+  } else if (message.type === "box-scroll") {
+    hostBoxes.set(message.id, { top: message.top, left: message.left });
+    if (following) followBox(message.id);
   } else if (message.type === "scroll") {
     hostScroll = message.position;
     if (following) follow();

@@ -11,12 +11,17 @@ import {
   type ViewerMessage,
 } from "@tandem/wire";
 import type { Anchor } from "@tandem/mirror";
+import { fetchBytes, fontType, headOf, toBase64 } from "../../src/assets.ts";
 import { SERVER_URL } from "../../src/config.ts";
 import type { OffscreenRequest, RecorderMessage, Share, ToRecorder } from "../../src/messages.ts";
 
 const MAX_LOG = 1000;
 const HIGH_WATER = 8 * 1024 * 1024;
 const LOW_WATER = 1024 * 1024;
+const MAX_CACHED_ASSETS = 200;
+
+type Asset = { ok: true; mime: string; data: string } | { ok: false; reason: string };
+
 const COLORS = ["#e5484d", "#3e63dd", "#30a46c", "#f76b15", "#8e4ec6", "#12a594", "#d6409f", "#ffb224"];
 
 type Link = {
@@ -51,6 +56,10 @@ class Session {
   private guests = 0;
   private clients = new Map<string, string>();
   private scroll: HostMessage | null = null;
+  private boxes = new Map<number, HostMessage>();
+  private assets = new Map<string, Promise<Asset>>();
+  private pageFetches = new Map<number, (result: Extract<RecorderMessage, { type: "asset-data" }>) => void>();
+  private nextFetch = 1;
   recorder: Browser.runtime.Port | null = null;
 
   constructor(public share: Share) {
@@ -62,12 +71,24 @@ class Session {
       this.moveCursor("host", message.anchor);
       return;
     }
+    if (message.type === "asset-data") {
+      this.pageFetches.get(message.id)?.(message);
+      this.pageFetches.delete(message.id);
+      return;
+    }
+    if (message.type === "box-scroll") {
+      const box: HostMessage = { type: "box-scroll", id: message.id, top: message.top, left: message.left };
+      this.boxes.set(message.id, box);
+      this.broadcast(box);
+      return;
+    }
     if (message.type === "scroll") {
       this.scroll = { type: "scroll", position: message.position };
       this.broadcast(this.scroll);
       return;
     }
     if (message.type === "snapshot") {
+      this.boxes.clear();
       this.snapshot = message;
       this.log = [];
       this.resyncing = false;
@@ -125,6 +146,50 @@ class Session {
       this.broadcast({ type: "cursor", cursor });
     }
     this.toRecorder({ type: "cursors", cursors: [...this.cursors.values()].filter((cursor) => cursor.peer !== "host") });
+  }
+
+  private fetchFromPage(url: string): Promise<Extract<RecorderMessage, { type: "asset-data" }>> {
+    const id = this.nextFetch++;
+    if (!this.recorder) return Promise.resolve({ type: "asset-data", id, ok: false, reason: "the page isn't connected", loaded: false });
+    return new Promise((resolve) => {
+      this.pageFetches.set(id, resolve);
+      this.toRecorder({ type: "fetch-asset", id, url });
+      setTimeout(() => {
+        if (this.pageFetches.delete(id)) resolve({ type: "asset-data", id, ok: false, reason: "the page didn't answer", loaded: false });
+      }, 8000);
+    });
+  }
+
+  private asset(url: string): Promise<Asset> {
+    let cached = this.assets.get(url);
+    if (!cached) {
+      cached = this.fetchAsset(url);
+      this.assets.set(url, cached);
+      if (this.assets.size > MAX_CACHED_ASSETS) this.assets.delete(this.assets.keys().next().value!);
+      void cached.then((found) => {
+        if (!found.ok) this.assets.delete(url);
+      });
+    }
+    return cached;
+  }
+
+  private async fetchAsset(url: string): Promise<Asset> {
+    try {
+      if (!/^https?:$/.test(new URL(url).protocol)) return { ok: false, reason: "not http" };
+    } catch {
+      return { ok: false, reason: "bad url" };
+    }
+    const fromPage = await this.fetchFromPage(url);
+    let data: string;
+    if (fromPage.ok) data = fromPage.data;
+    else if (!fromPage.loaded) return { ok: false, reason: fromPage.reason };
+    else {
+      const fetched = await fetchBytes(url, "omit");
+      if (!fetched.ok) return { ok: false, reason: `page: ${fromPage.reason}, extension: ${fetched.reason}` };
+      data = toBase64(fetched.bytes);
+    }
+    const mime = fontType(headOf(data));
+    return mime ? { ok: true, mime, data } : { ok: false, reason: "not a font" };
   }
 
   private toRecorder(message: ToRecorder) {
@@ -268,6 +333,10 @@ class Session {
       if (!this.share.control) return;
       if (message.anchor) this.toRecorder({ type: "control", peer: viewer.peer, action: { kind: "hover", ...message.anchor } });
       else this.toRecorder({ type: "leave", peer: viewer.peer });
+    } else if (message.type === "asset") {
+      void this.asset(message.url).then((found) =>
+        encode({ type: "asset", id: message.id, ...found } satisfies HostMessage).then((frames) => this.write(viewer, frames)),
+      );
     } else if (message.type === "tap") {
       const cursor: Cursor = { peer: viewer.peer, ...this.identity(viewer.peer), ...message.anchor };
       this.broadcast({ type: "tap", cursor });
@@ -315,6 +384,7 @@ class Session {
       : [{ type: "waiting" }];
     history.push({ type: "control", allowed: this.share.control });
     if (this.snapshot && this.scroll) history.push(this.scroll);
+    if (this.snapshot) history.push(...this.boxes.values());
     for (const cursor of this.cursors.values()) history.push({ type: "cursor", cursor });
     const encoded = history.map((message) => encode(message));
     this.queue = this.queue.then(async () => {
