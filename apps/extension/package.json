@@ -9,7 +9,8 @@
     "zip": "wxt zip",
     "postinstall": "wxt prepare",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "inspect": "node scripts/inspect-viewer.mjs"
   },
   "dependencies": {
     "@tandem/mirror": "workspace:*",

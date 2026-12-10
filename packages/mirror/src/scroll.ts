@@ -31,11 +31,13 @@ export function scrollPosition(doc: Document, idOf: (node: Node) => NodeId | und
 
 export function applyScrollPosition(doc: Document, position: ScrollPosition, nodeOf: (id: NodeId) => Node | undefined): void {
   const view = doc.defaultView!;
+  const raw = () => view.scrollTo({ top: position.y, behavior: "instant" });
+  if (position.y <= 1) return raw();
   const target = position.id === null ? undefined : nodeOf(position.id);
-  if (target?.nodeType === Node.ELEMENT_NODE && (target as Element).isConnected) {
-    const delta = (target as Element).getBoundingClientRect().top - position.top;
-    view.scrollBy({ top: delta, behavior: "instant" });
-  } else {
-    view.scrollTo({ top: position.y, behavior: "instant" });
-  }
+  if (target?.nodeType !== Node.ELEMENT_NODE || !(target as Element).isConnected) return raw();
+  const rect = (target as Element).getBoundingClientRect();
+  if (!rect.width && !rect.height) return raw();
+  const anchored = view.scrollY + rect.top - position.top;
+  if (Math.abs(anchored - position.y) > Math.max(1000, position.y / 2)) return raw();
+  view.scrollTo({ top: anchored, behavior: "instant" });
 }

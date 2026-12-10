@@ -225,3 +225,51 @@ describe("srcset", () => {
     expect(rewriteSrcset("data:image/png;base64,AAAA 1x", base)).toBe("data:image/png;base64,AAAA 1x");
   });
 });
+
+describe("background tabs", () => {
+  it("flushes right away without timers or animation frames when the page is hidden", async () => {
+    const { vi } = await import("vitest");
+    const { frame } = await import("./helpers.ts");
+    const { ChangeRecorder } = await import("../src/index.ts");
+    const host = await frame("<html><body><ul id=l></ul></body></html>");
+    Object.defineProperty(host, "visibilityState", { get: () => "hidden" });
+    const frames = vi.spyOn(window, "requestAnimationFrame");
+    const timers = vi.spyOn(window, "setTimeout");
+    const batches: number[] = [];
+    const recorder = new ChangeRecorder(host, { onBatch: (batch) => batches.push(batch.seq) });
+    recorder.start();
+    host.getElementById("l")!.append(host.createElement("li"));
+    await new Promise<void>((resolve) => {
+      const channel = new MessageChannel();
+      channel.port1.onmessage = () => resolve();
+      queueMicrotask(() => channel.port2.postMessage(null));
+    });
+    await Promise.resolve();
+    expect(batches).toHaveLength(1);
+    expect(frames).not.toHaveBeenCalled();
+    expect(timers).not.toHaveBeenCalled();
+    frames.mockRestore();
+    timers.mockRestore();
+    recorder.stop();
+  });
+});
+
+describe("switching away from the tab", () => {
+  it("sends a change that was waiting for a frame as soon as the tab is hidden", async () => {
+    const { frame } = await import("./helpers.ts");
+    const { ChangeRecorder } = await import("../src/index.ts");
+    const host = await frame("<html><body><ul id=l></ul></body></html>");
+    let visibility = "visible";
+    Object.defineProperty(host, "visibilityState", { get: () => visibility });
+    const batches: number[] = [];
+    const recorder = new ChangeRecorder(host, { onBatch: (batch) => batches.push(batch.seq) });
+    recorder.start();
+    host.getElementById("l")!.append(host.createElement("li"));
+    await Promise.resolve();
+    expect(batches).toHaveLength(0);
+    visibility = "hidden";
+    host.dispatchEvent(new Event("visibilitychange"));
+    expect(batches).toHaveLength(1);
+    recorder.stop();
+  });
+});

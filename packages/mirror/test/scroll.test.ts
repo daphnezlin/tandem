@@ -51,4 +51,25 @@ describe("follow scrolling", () => {
     applyScrollPosition(viewer, { ...position, id: 999_999 }, (id) => mirror.nodeOf(id));
     expect(viewer.defaultView!.scrollY).toBe(800);
   });
+
+  it("goes to the top when the host is at the top, whatever the anchor says", async () => {
+    const { host, viewer, recorder, mirror } = await setup(`<!doctype html><html><body style="margin:0">${rows}</body></html>`);
+    const position = scrollPosition(host, (node) => recorder.registry.get(node));
+    viewer.defaultView!.scrollTo(0, 3000);
+    const style = viewer.createElement("style");
+    style.textContent = "#r0, #r1, #r2, #r3, #r4, #r5, #r6, #r7, #r8, #r9 { margin-top: 2000px }";
+    viewer.head.append(style);
+    applyScrollPosition(viewer, position, (id) => mirror.nodeOf(id));
+    expect(viewer.defaultView!.scrollY).toBe(0);
+  });
+
+  it("ignores an anchor that would land far from the host's real position", async () => {
+    const { host, viewer, recorder, mirror } = await setup(`<!doctype html><html><body style="margin:0">${rows}</body></html>`);
+    host.defaultView!.scrollTo(0, 1500);
+    const position = scrollPosition(host, (node) => recorder.registry.get(node));
+    const anchor = mirror.nodeOf(position.id!) as HTMLElement;
+    anchor.style.marginTop = "6000px";
+    applyScrollPosition(viewer, position, (id) => mirror.nodeOf(id));
+    expect(viewer.defaultView!.scrollY).toBe(1500);
+  });
 });
