@@ -40,6 +40,7 @@ const pages: Record<string, string> = {
   "/huge": `<!doctype html><html><body style="margin:0"><header style="height:80px">feed</header>${posts}</body></html>`,
   "/icons.css": `@font-face { font-family: TandemIcons; src: url(fonts/icons.woff) format("woff"), url(fonts/icons.ttf) format("truetype"); }`,
   "/g": `<!doctype html><html><head><link rel="stylesheet" href="/icons.css"></head><body><span id="w" style="font: 20px TandemIcons, monospace">xxx</span></body></html>`,
+  "/m": `<!doctype html><html><body><span id="icon" style="display:inline-block;width:40px;height:40px;background:rgb(255,0,0);mask-image:url(/icon.svg);mask-size:cover"></span></body></html>`,
   "/f": `<!doctype html><html><head><style>@font-face { font-family: TandemTest; src: url(/wide.ttf); }</style></head><body><span id="w" style="font: 20px TandemTest, monospace">xxx</span></body></html>`,
   "/box": `<!doctype html><html><body><div id="box" style="height:200px;overflow:auto">${rows}</div></body></html>`,
   "/long": `<!doctype html><html><body style="margin:0"><header style="position:sticky;top:0;height:60px;background:#eee">menu</header>${rows}</body></html>`,
@@ -110,6 +111,11 @@ beforeAll(async () => {
     if (path.endsWith(".ttf")) {
       res.writeHead(200, { "content-type": "font/ttf" });
       res.end(font);
+      return;
+    }
+    if (path.endsWith(".svg")) {
+      res.writeHead(200, { "content-type": "image/svg+xml" });
+      res.end(`<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20"/></svg>`);
       return;
     }
     if (path.endsWith(".css")) {
@@ -379,6 +385,27 @@ describe("asset proxy", () => {
     await expect
       .poll(() => viewer.mirror.locator("#w").evaluate((el) => Math.round(el.getBoundingClientRect().width)), { timeout: 10_000 })
       .toBe(Math.round(hostWidth));
+    await friend.close();
+  });
+
+  it("gets icons drawn with CSS masks from the host, since masks need CORS", async () => {
+    const host = await open("/m");
+    const link = await share(host);
+    const friend = await chromium.launch({ executablePath: process.env.CHROME_PATH });
+    const viewer = await watch(link, await friend.newContext());
+    await expect.poll(() => viewer.mirror.locator("#icon").count(), { timeout: 15_000 }).toBe(1);
+    const red = async () => {
+      const shot = (await viewer.mirror.locator("#icon").screenshot()).toString("base64");
+      return viewer.page.evaluate(async (data) => {
+        const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${data}`)).blob());
+        const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+        const context = canvas.getContext("2d")!;
+        context.drawImage(bitmap, 0, 0);
+        const [r, g, b] = context.getImageData(bitmap.width >> 1, bitmap.height >> 1, 1, 1).data;
+        return r! > 200 && g! < 50 && b! < 50;
+      }, shot);
+    };
+    await expect.poll(red, { timeout: 10_000 }).toBe(true);
     await friend.close();
   });
 

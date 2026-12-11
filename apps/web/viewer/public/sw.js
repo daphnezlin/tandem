@@ -30,7 +30,8 @@ async function fromHost(request) {
 
 self.addEventListener("fetch", (event) => {
   const { request } = event;
-  if (request.destination !== "font") return;
+  const corsImage = request.destination === "image" && request.mode === "cors";
+  if (request.destination !== "font" && !corsImage) return;
   if (new URL(request.url).origin === self.location.origin) return;
   event.respondWith(fromHost(request));
 });

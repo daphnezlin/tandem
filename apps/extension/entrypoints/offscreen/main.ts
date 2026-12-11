@@ -11,7 +11,7 @@ import {
   type ViewerMessage,
 } from "@tandem/wire";
 import type { Anchor } from "@tandem/mirror";
-import { fetchBytes, fontType, headOf, toBase64 } from "../../src/assets.ts";
+import { assetType, fetchBytes, headOf, toBase64 } from "../../src/assets.ts";
 import { SERVER_URL } from "../../src/config.ts";
 import type { OffscreenRequest, RecorderMessage, Share, ToRecorder } from "../../src/messages.ts";
 
@@ -292,8 +292,8 @@ class Session {
       if (!fetched.ok) return { ok: false, reason: `page: ${fromPage.reason}, extension: ${fetched.reason}` };
       data = toBase64(fetched.bytes);
     }
-    const mime = fontType(headOf(data));
-    return mime ? { ok: true, mime, data } : { ok: false, reason: "not a font" };
+    const mime = assetType(headOf(data));
+    return mime ? { ok: true, mime, data } : { ok: false, reason: "not a font or image" };
   }
 
   private toRecorder(message: ToRecorder) {
