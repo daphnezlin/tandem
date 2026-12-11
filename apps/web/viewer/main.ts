@@ -54,6 +54,7 @@ const stats = {
   pointerdowns: {} as Record<string, number>,
   tapsSent: 0,
   timing: {} as Record<string, number>,
+  hostWaits: [] as number[],
 };
 
 const mark = (step: string) => {
@@ -96,6 +97,7 @@ if (room) {
 }
 
 const MIRROR_POLICY = "script-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'";
+const EMPTY_MIRROR = `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="${MIRROR_POLICY}"></head><body></body></html>`;
 
 const workerReady = (async () => {
   if (!room || !("serviceWorker" in navigator)) return;
@@ -110,16 +112,12 @@ const workerReady = (async () => {
 })();
 
 await workerReady;
-frame.srcdoc = `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="${MIRROR_POLICY}"></head><body></body></html>`;
+frame.srcdoc = EMPTY_MIRROR;
 stage.prepend(frame);
 
 await new Promise((resolve) => frame.addEventListener("load", resolve, { once: true }));
 
 const doc = frame.contentDocument!;
-for (const type of ["auxclick", "submit"]) {
-  doc.addEventListener(type, (event) => event.preventDefault(), true);
-}
-
 let control = false;
 let me = "";
 let following = true;
@@ -200,12 +198,13 @@ const mirror = new Mirror(
   doc,
   () => send({ type: "resync" }),
   (el) => control && el === doc.activeElement,
+  true,
 );
 
 const idOf = (node: Node) => mirror.idFor(node);
 
-const act = (action: ControlAction) => {
-  if (control) send({ type: "control", action });
+const act = (action: ControlAction, frameId?: number) => {
+  if (control) send({ type: "control", action, frame: frameId });
 };
 
 const ARROW = `<svg width="18" height="22" viewBox="0 0 18 22"><path d="M2 2l14 8.5-6.5 1.8L6.6 19z" fill="currentColor" stroke="white" stroke-width="1.5" stroke-linejoin="round"/></svg>`;
@@ -327,64 +326,128 @@ doc.addEventListener(
   true,
 );
 
-doc.addEventListener(
-  "click",
-  (event) => {
-    event.preventDefault();
-    const target = event.composedPath()[0] as Node | undefined;
-    const anchor = target && anchorFor(target, event.clientX, event.clientY, idOf);
-    if (anchor) act({ kind: "click", ...anchor });
-  },
-  true,
-);
+const CONTROL_KEYS = ["Enter", "Escape", "Tab", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"];
 
-doc.addEventListener(
-  "input",
-  (event) => {
-    const field = event.composedPath()[0] as HTMLInputElement;
-    const id = idOf(field);
-    if (id !== undefined && (field.tagName === "INPUT" || field.tagName === "TEXTAREA")) act({ kind: "input", id, value: field.value });
-  },
-  true,
-);
+const captureInput = (target: Document, idIn: (node: Node) => number | undefined, frameId?: number) => {
+  for (const type of ["auxclick", "submit"]) {
+    target.addEventListener(type, (event) => event.preventDefault(), true);
+  }
+  const fire = (action: ControlAction) => act(action, frameId);
+  target.addEventListener(
+    "click",
+    (event) => {
+      event.preventDefault();
+      const node = event.composedPath()[0] as Node | undefined;
+      const anchor = node && anchorFor(node, event.clientX, event.clientY, idIn);
+      if (anchor) fire({ kind: "click", ...anchor });
+    },
+    true,
+  );
+  target.addEventListener(
+    "input",
+    (event) => {
+      const field = event.composedPath()[0] as HTMLInputElement;
+      const id = idIn(field);
+      if (id !== undefined && (field.tagName === "INPUT" || field.tagName === "TEXTAREA")) fire({ kind: "input", id, value: field.value });
+    },
+    true,
+  );
+  target.addEventListener(
+    "change",
+    (event) => {
+      const field = event.composedPath()[0] as HTMLElement;
+      const id = idIn(field);
+      if (id === undefined) return;
+      if (field.tagName === "SELECT") fire({ kind: "select", id, index: (field as HTMLSelectElement).selectedIndex });
+      else if (field.tagName === "INPUT" || field.tagName === "TEXTAREA") {
+        fire({ kind: "input", id, value: (field as HTMLInputElement).value, commit: true });
+      }
+    },
+    true,
+  );
+  target.addEventListener(
+    "keydown",
+    (event) => {
+      if (!control) {
+        if (event.key.length === 1 || event.key === "Backspace" || event.key === "Delete") event.preventDefault();
+        return;
+      }
+      const id = idIn(event.composedPath()[0] as Node);
+      if (id === undefined || !CONTROL_KEYS.includes(event.key)) return;
+      if (event.key === "Enter") event.preventDefault();
+      fire({ kind: "key", id, key: event.key });
+    },
+    true,
+  );
+  target.addEventListener(
+    "beforeinput",
+    (event) => {
+      if (!control) event.preventDefault();
+    },
+    true,
+  );
+};
 
-doc.addEventListener(
-  "change",
-  (event) => {
-    const field = event.composedPath()[0] as HTMLElement;
-    const id = idOf(field);
-    if (id === undefined) return;
-    if (field.tagName === "SELECT") act({ kind: "select", id, index: (field as HTMLSelectElement).selectedIndex });
-    else if (field.tagName === "INPUT" || field.tagName === "TEXTAREA") {
-      act({ kind: "input", id, value: (field as HTMLInputElement).value, commit: true });
-    }
-  },
-  true,
-);
+captureInput(doc, idOf);
 
-doc.addEventListener(
-  "keydown",
-  (event) => {
-    if (!control) {
-      if (event.key.length === 1 || event.key === "Backspace" || event.key === "Delete") event.preventDefault();
-      return;
-    }
-    const target = event.composedPath()[0] as Node;
-    const id = idOf(target);
-    if (id === undefined || !["Enter", "Escape", "Tab", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
-    if (event.key === "Enter") event.preventDefault();
-    act({ kind: "key", id, key: event.key });
-  },
-  true,
-);
+type MirroredFrame = {
+  parent: number | null;
+  node: number | null;
+  el: Element | null;
+  mirror: Mirror | null;
+  history: HostMessage[];
+};
 
-doc.addEventListener(
-  "beforeinput",
-  (event) => {
-    if (!control) event.preventDefault();
-  },
-  true,
-);
+const childFrames = new Map<number, MirroredFrame>();
+
+const mirrorOf = (frameId: number | null): Mirror | null => (frameId === 0 ? mirror : (childFrames.get(frameId ?? -1)?.mirror ?? null));
+
+const frameEntry = (frameId: number) => {
+  let entry = childFrames.get(frameId);
+  if (!entry) {
+    entry = { parent: null, node: null, el: null, mirror: null, history: [] };
+    childFrames.set(frameId, entry);
+  }
+  return entry;
+};
+
+const applyToFrame = (entry: MirroredFrame, message: HostMessage) => {
+  if (!entry.mirror) return;
+  if (message.type === "snapshot") entry.mirror.applySnapshot(message.snapshot);
+  else if (message.type === "fills") entry.mirror.applyFills(message.fills);
+  else if (message.type === "batch") entry.mirror.applyBatch(message.batch);
+};
+
+const attachFrame = async (frameId: number, entry: MirroredFrame) => {
+  const el = elementOf(mirrorOf(entry.parent)?.nodeOf(entry.node ?? -1));
+  if (!el || (el.tagName !== "IFRAME" && el.tagName !== "FRAME") || entry.el === el) return;
+  entry.el = el;
+  entry.mirror = null;
+  const box = el as HTMLIFrameElement;
+  box.setAttribute("sandbox", "allow-same-origin allow-scripts");
+  const loaded = new Promise((resolve) => box.addEventListener("load", resolve, { once: true }));
+  box.srcdoc = EMPTY_MIRROR;
+  await loaded;
+  if (entry.el !== el || childFrames.get(frameId) !== entry || !box.contentDocument) return;
+  const nested = box.contentDocument;
+  entry.mirror = new Mirror(nested, () => send({ type: "resync" }), (field) => control && field === nested.activeElement, true);
+  const nestedMirror = entry.mirror;
+  captureInput(nested, (node) => nestedMirror.idFor(node), frameId);
+  for (const message of entry.history) applyToFrame(entry, message);
+  attachFrames();
+};
+
+const attachFrames = () => {
+  for (const [frameId, entry] of childFrames) void attachFrame(frameId, entry);
+};
+
+const onFrameMessage = (message: Extract<HostMessage, { type: "snapshot" | "fills" | "batch" }>, frameId: number) => {
+  const entry = frameEntry(frameId);
+  if (message.type === "snapshot") entry.history = [message];
+  else if (entry.history.length < 5000) entry.history.push(message);
+  applyToFrame(entry, message);
+  attachFrames();
+};
 
 const primed = new WeakSet<HTMLVideoElement>();
 
@@ -454,10 +517,36 @@ const answerAsset = (message: Extract<HostMessage, { type: "asset" }>) => {
 };
 
 const onMessage = (message: HostMessage) => {
-  if (message.type === "snapshot") showSnapshot(message.snapshot);
+  if ((message.type === "snapshot" || message.type === "fills" || message.type === "batch") && message.frame) {
+    onFrameMessage(message, message.frame);
+    return;
+  }
+  if (message.type === "frame") {
+    const entry = frameEntry(message.frame);
+    if (entry.parent !== message.parent || entry.node !== message.node) {
+      entry.parent = message.parent;
+      entry.node = message.node;
+      entry.el = null;
+    }
+    attachFrames();
+    return;
+  }
+  if (message.type === "frame-gone") {
+    childFrames.delete(message.frame);
+    return;
+  }
+  if (message.type === "snapshot") {
+    showSnapshot(message.snapshot);
+    attachFrames();
+  }
   else if (message.type === "batch") {
     if (!mirror.applyBatch(message.batch)) return;
+    if (childFrames.size) attachFrames();
     stats.batches++;
+    if (message.sent && !message.replay) {
+      stats.hostWaits.push(message.sent - message.since);
+      if (stats.hostWaits.length > 1000) stats.hostWaits.splice(0, 500);
+    }
     followSoon();
     primeVideos();
     if (message.replay) return;
@@ -482,6 +571,7 @@ const onMessage = (message: HostMessage) => {
     showCursors();
   } else if (message.type === "fills") {
     mirror.applyFills(message.fills);
+    attachFrames();
     mark("complete");
     primeVideos();
     followSoon();
@@ -490,6 +580,9 @@ const onMessage = (message: HostMessage) => {
   } else if (message.type === "box-scroll") {
     hostBoxes.set(message.id, { top: message.top, left: message.left });
     if (following) followBox(message.id);
+  } else if (message.type === "viewport") {
+    viewport = { width: message.width, height: message.height };
+    fit();
   } else if (message.type === "scroll") {
     hostScroll = message.position;
     if (following) follow();
@@ -670,7 +763,9 @@ if (room) {
     const parts = [];
     if (showTiming) {
       const { socket, welcome, snapshot, painted, complete } = stats.timing;
-      statsLine.textContent = `page ${socket ?? "-"}, joined ${welcome ?? "-"}, data ${snapshot ?? "-"}, ready ${painted ?? "-"}, rest ${complete ?? "-"} ms`;
+      const waits = stats.hostWaits.slice(-200);
+      const hostWait = waits.length ? `, host wait ${Math.round(percentile(waits, 50))}` : "";
+      statsLine.textContent = `page ${socket ?? "-"}, joined ${welcome ?? "-"}, data ${snapshot ?? "-"}, ready ${painted ?? "-"}, rest ${complete ?? "-"}${hostWait} ms`;
       return;
     }
     if (!recent.length && stats.timing.painted) parts.push(`ready in ${stats.timing.painted} ms`);

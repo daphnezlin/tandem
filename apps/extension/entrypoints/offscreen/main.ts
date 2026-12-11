@@ -31,6 +31,18 @@ type Link = {
   close(): void;
 };
 
+type Port = Browser.runtime.Port;
+
+type Child = {
+  port: Port;
+  snapshot: HostMessage | null;
+  opening: Promise<Uint8Array[]>[];
+  log: HostMessage[];
+  resyncing: boolean;
+  link: { parent: number; node: number } | null;
+  pendingLink: { parentToken: string; node: number } | null;
+};
+
 type Viewer = {
   peer: string;
   link: Link;
@@ -46,6 +58,7 @@ class Session {
   private viewers = new Map<string, Viewer>();
   private snapshot: HostMessage | null = null;
   private opening: Promise<Uint8Array[]>[] = [];
+  private viewport: HostMessage | null = null;
   private log: HostMessage[] = [];
   private resyncing = false;
   private queue: Promise<void> = Promise.resolve();
@@ -62,12 +75,25 @@ class Session {
   private pageFetches = new Map<number, (result: Extract<RecorderMessage, { type: "asset-data" }>) => void>();
   private nextFetch = 1;
   recorder: Browser.runtime.Port | null = null;
+  private children = new Map<number, Child>();
+  private tokens = new Map<string, number>();
 
   constructor(public share: Share) {
     this.connect();
   }
 
   fromRecorder(message: RecorderMessage) {
+    if (message.type === "token") {
+      this.tokens.set(message.token, 0);
+      this.resolveLinks();
+      return;
+    }
+    if (message.type === "link") return;
+    if (message.type === "viewport") {
+      this.viewport = { type: "viewport", width: message.width, height: message.height };
+      this.broadcast(this.viewport);
+      return;
+    }
     if (message.type === "pointer") {
       this.moveCursor("host", message.anchor);
       return;
@@ -91,6 +117,7 @@ class Session {
     if (message.type === "snapshot") {
       this.boxes.clear();
       this.snapshot = { type: "snapshot", snapshot: message.snapshot, since: message.since };
+      this.viewport = null;
       this.opening = [encode(this.snapshot), encode({ type: "fills", fills: message.fills } satisfies HostMessage)];
       this.log = [];
       this.resyncing = false;
@@ -107,6 +134,62 @@ class Session {
     this.broadcast(message);
   }
 
+  addChild(frame: number, port: Port) {
+    this.childLeft(frame);
+    this.children.set(frame, { port, snapshot: null, opening: [], log: [], resyncing: false, link: null, pendingLink: null });
+  }
+
+  fromChild(frame: number, message: RecorderMessage) {
+    const child = this.children.get(frame);
+    if (!child) return;
+    if (message.type === "token") {
+      this.tokens.set(message.token, frame);
+      this.resolveLinks();
+    } else if (message.type === "link") {
+      child.pendingLink = { parentToken: message.parentToken, node: message.node };
+      this.resolveLinks();
+    } else if (message.type === "asset-data") {
+      this.pageFetches.get(message.id)?.(message);
+      this.pageFetches.delete(message.id);
+    } else if (message.type === "snapshot") {
+      child.snapshot = { type: "snapshot", snapshot: message.snapshot, since: message.since, frame };
+      child.opening = [encode(child.snapshot), encode({ type: "fills", fills: message.fills, frame } satisfies HostMessage)];
+      child.log = [];
+      child.resyncing = false;
+      if (child.link) this.broadcastEncoded(child.opening);
+    } else if (message.type === "batch") {
+      if (!child.snapshot) return;
+      const batch: HostMessage = { type: "batch", batch: message.batch, since: message.since, frame };
+      child.log.push(batch);
+      if (child.log.length > MAX_LOG && !child.resyncing) {
+        child.resyncing = true;
+        child.port.postMessage({ type: "resync" } satisfies ToRecorder);
+      }
+      if (child.link) this.broadcast(batch);
+    }
+  }
+
+  childLeft(frame: number, port?: Port) {
+    const child = this.children.get(frame);
+    if (!child || (port && child.port !== port)) return;
+    this.children.delete(frame);
+    for (const [token, owner] of this.tokens) if (owner === frame) this.tokens.delete(token);
+    this.broadcast({ type: "frame-gone", frame });
+  }
+
+  private resolveLinks() {
+    for (const [frame, child] of this.children) {
+      if (!child.pendingLink) continue;
+      const parent = this.tokens.get(child.pendingLink.parentToken);
+      if (parent === undefined) continue;
+      const announce = !child.link;
+      child.link = { parent, node: child.pendingLink.node };
+      child.pendingLink = null;
+      this.broadcast({ type: "frame", frame, ...child.link });
+      if (announce && child.snapshot) this.broadcastEncoded([...child.opening, ...child.log.map((message) => encode(message))]);
+    }
+  }
+
   recorderLeft() {
     this.recorder = null;
     this.snapshot = null;
@@ -118,6 +201,7 @@ class Session {
   stop() {
     this.stopped = true;
     this.toRecorder({ type: "stop" });
+    for (const child of this.children.values()) child.port.postMessage({ type: "stop" } satisfies ToRecorder);
     this.broadcast({ type: "ended" });
     this.queue = this.queue.then(async () => {
       await new Promise((resolve) => setTimeout(resolve, 200));
@@ -153,12 +237,21 @@ class Session {
     this.toRecorder({ type: "cursors", cursors: [...this.cursors.values()].filter((cursor) => cursor.peer !== "host") });
   }
 
-  private fetchFromPage(url: string): Promise<Extract<RecorderMessage, { type: "asset-data" }>> {
+  private async fetchFromPage(url: string): Promise<Extract<RecorderMessage, { type: "asset-data" }>> {
+    const ports = [this.recorder, ...[...this.children.values()].map((child) => child.port)].filter((port): port is Port => Boolean(port));
+    let last: Extract<RecorderMessage, { type: "asset-data" }> = { type: "asset-data", id: 0, ok: false, reason: "the page isn't connected", loaded: false };
+    for (const port of ports) {
+      last = await this.fetchFromFrame(port, url);
+      if (last.ok || last.loaded) return last;
+    }
+    return last;
+  }
+
+  private fetchFromFrame(port: Port, url: string): Promise<Extract<RecorderMessage, { type: "asset-data" }>> {
     const id = this.nextFetch++;
-    if (!this.recorder) return Promise.resolve({ type: "asset-data", id, ok: false, reason: "the page isn't connected", loaded: false });
     return new Promise((resolve) => {
       this.pageFetches.set(id, resolve);
-      this.toRecorder({ type: "fetch-asset", id, url });
+      port.postMessage({ type: "fetch-asset", id, url } satisfies ToRecorder);
       setTimeout(() => {
         if (this.pageFetches.delete(id)) resolve({ type: "asset-data", id, ok: false, reason: "the page didn't answer", loaded: false });
       }, 8000);
@@ -347,7 +440,10 @@ class Session {
       this.broadcast({ type: "tap", cursor });
       this.toRecorder({ type: "tap", cursor });
     } else if (message.type === "control") {
-      if (this.share.control) this.toRecorder({ type: "control", peer: viewer.peer, action: message.action });
+      if (!this.share.control) return;
+      const control: ToRecorder = { type: "control", peer: viewer.peer, action: message.action };
+      if (message.frame) this.children.get(message.frame)?.port.postMessage(control);
+      else this.toRecorder(control);
     }
   }
 
@@ -393,10 +489,19 @@ class Session {
       ? this.log.map((message) => ({ ...message, replay: true }))
       : [{ type: "waiting" }];
     history.push({ type: "control", allowed: this.share.control });
+    if (this.snapshot && this.viewport) history.push(this.viewport);
     if (this.snapshot && this.scroll) history.push(this.scroll);
     if (this.snapshot) history.push(...this.boxes.values());
     for (const cursor of this.cursors.values()) history.push({ type: "cursor", cursor });
-    const encoded = [...(this.snapshot ? this.opening : []), ...history.map((message) => encode(message))];
+    const frames: Promise<Uint8Array[]>[] = [];
+    if (this.snapshot) {
+      for (const [frame, child] of this.children) {
+        if (!child.link || !child.snapshot) continue;
+        frames.push(encode({ type: "frame", frame, ...child.link } satisfies HostMessage), ...child.opening);
+        frames.push(...child.log.map((message) => encode({ ...message, replay: true })));
+      }
+    }
+    const encoded = [...(this.snapshot ? this.opening : []), ...frames, ...history.map((message) => encode(message))];
     this.queue = this.queue.then(async () => {
       for (const frames of encoded) this.write(viewer, await frames);
       if (!viewer.behind) viewer.ready = true;
@@ -425,6 +530,16 @@ browser.runtime.onConnect.addListener((port) => {
   const session = tabId === undefined ? undefined : sessions.get(tabId);
   if (!session) {
     port.postMessage({ type: "stop" } satisfies ToRecorder);
+    return;
+  }
+  const frame = port.sender?.frameId ?? 0;
+  if (frame !== 0) {
+    session.addChild(frame, port);
+    port.onMessage.addListener((message: RecorderMessage) => session.fromChild(frame, message));
+    port.onDisconnect.addListener(() => {
+      void browser.runtime.lastError;
+      session.childLeft(frame, port);
+    });
     return;
   }
   session.recorder = port;

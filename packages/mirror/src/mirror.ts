@@ -13,7 +13,12 @@ export class Mirror {
     private doc: Document,
     private onGap?: (expected: number, received: number) => void,
     private keepLocalValue?: (el: Element) => boolean,
+    private isolateFrames = false,
   ) {}
+
+  private loadsPage(el: Element, name: string): boolean {
+    return this.isolateFrames && (name === "src" || name === "srcdoc" || name === "sandbox") && (el.tagName === "IFRAME" || el.tagName === "FRAME");
+  }
 
   idFor(node: Node): NodeId | undefined {
     const id = idOf.get(node);
@@ -87,6 +92,7 @@ export class Mirror {
           this.missing++;
           return;
         }
+        if (this.loadsPage(el, op.name)) return;
         if (op.value === null) el.removeAttribute(op.name);
         else safeSetAttribute(el, op.name, op.value);
         return;
@@ -150,7 +156,7 @@ export class Mirror {
       out = this.doc.createComment(node.text);
     } else {
       const el = this.doc.createElementNS(node.ns ?? HTML_NS, node.tag);
-      for (const [name, value] of Object.entries(node.attrs)) safeSetAttribute(el, name, value);
+      for (const [name, value] of Object.entries(node.attrs)) if (!this.loadsPage(el, name)) safeSetAttribute(el, name, value);
       for (const child of node.children) el.appendChild(this.build(child));
       if (node.css !== undefined) el.textContent = node.css;
       if (node.shadow) this.attachShadow(el, node.shadow);

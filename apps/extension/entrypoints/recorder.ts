@@ -6,11 +6,18 @@ import { Overlay } from "../src/overlay.ts";
 
 const RUNNING = Symbol.for("tandem.recorder");
 const POINTER_MS = 40;
+const MIN_FRAME = 40;
+
+type FrameMessage = { tandem?: string; id?: unknown; token?: unknown };
 
 export default defineUnlistedScript(() => {
   const flags = globalThis as unknown as Record<symbol, boolean>;
   if (flags[RUNNING]) return;
+  const top = window === window.top;
+  if (!top && (innerWidth < MIN_FRAME || innerHeight < MIN_FRAME)) return;
   flags[RUNNING] = true;
+  const token = crypto.randomUUID();
+  let linked = false;
 
   let recorder: ChangeRecorder | null = null;
   let controller: Controller | null = null;
@@ -43,22 +50,69 @@ export default defineUnlistedScript(() => {
     else send({ type: "asset-data", id, ok: false, reason: fetched.reason, loaded: true });
   };
 
+  const shadowRoots = new Set<ShadowRoot>();
+
+  const watchShadow = (root: ShadowRoot) => {
+    if (shadowRoots.has(root)) return;
+    shadowRoots.add(root);
+    if (top) root.addEventListener("scroll", onBoxScroll, { capture: true, passive: true });
+  };
+
   const begin = () => {
     recorder?.stop();
     recorder = new ChangeRecorder(document, {
       hooks: "events",
-      onBatch: (batch, stats) => send({ type: "batch", batch, since: stats.since }),
+      onShadowRoot: watchShadow,
+      onBatch: (batch, stats) => send({ type: "batch", batch, since: stats.since, sent: now() }),
     });
     controller = new Controller(recorder.registry);
     const registry = recorder.registry;
     const snapshot = recorder.start();
     const fills = splitSnapshot(snapshot, (id) => registry.node(id), window);
     send({ type: "snapshot", snapshot, fills, since: now() });
+    for (const el of frameElements()) tellChild(el);
+    if (!top) return;
     sendScroll();
-    for (const el of document.querySelectorAll("*")) {
-      if (el !== document.documentElement && el !== document.body && (el.scrollTop || el.scrollLeft)) sendBox(el);
+    for (const root of [document, ...shadowRoots]) {
+      for (const el of root.querySelectorAll("*")) {
+        if (el !== document.documentElement && el !== document.body && (el.scrollTop || el.scrollLeft)) sendBox(el);
+      }
     }
   };
+
+  const frameElements = () => {
+    const roots: (Document | ShadowRoot)[] = [document];
+    for (const root of shadowRoots) {
+      if (root.host.isConnected) roots.push(root);
+      else shadowRoots.delete(root);
+    }
+    return roots.flatMap((root) => [...root.querySelectorAll<HTMLIFrameElement>("iframe, frame")]);
+  };
+
+  const tellChild = (el: HTMLIFrameElement) => {
+    const id = recorder?.registry.get(el);
+    if (id !== undefined) el.contentWindow?.postMessage({ tandem: "frame-id", id, token }, "*");
+  };
+
+  const onFrameMessage = (event: MessageEvent) => {
+    const data = event.data as FrameMessage | null;
+    if (!data || typeof data !== "object") return;
+    if (data.tandem === "which-frame") {
+      const el = frameElements().find((frame) => frame.contentWindow === event.source);
+      if (el) tellChild(el);
+    } else if (data.tandem === "frame-id" && !top && event.source === window.parent && typeof data.id === "number") {
+      linked = true;
+      send({ type: "link", parentToken: String(data.token), node: data.id });
+    }
+  };
+
+  const askParent = (tries = 10) => {
+    if (top || linked || stopped || tries === 0) return;
+    window.parent.postMessage({ tandem: "which-frame" }, "*");
+    setTimeout(() => askParent(tries - 1), 1000);
+  };
+
+  addEventListener("message", onFrameMessage);
 
   const boxTimers = new Map<Element, ReturnType<typeof setTimeout>>();
 
@@ -122,10 +176,19 @@ export default defineUnlistedScript(() => {
     if (event.isTrusted) queuePointer(null);
   };
 
-  addEventListener("pointermove", onPointerMove, { capture: true, passive: true });
-  addEventListener("scroll", onScroll, { passive: true });
-  document.addEventListener("scroll", onBoxScroll, { capture: true, passive: true });
-  document.documentElement.addEventListener("pointerleave", onPointerLeave);
+  let resizeTimer: ReturnType<typeof setTimeout> | undefined;
+  const onResize = () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => send({ type: "viewport", width: innerWidth, height: innerHeight }), 100);
+  };
+
+  if (top) {
+    addEventListener("resize", onResize, { passive: true });
+    addEventListener("pointermove", onPointerMove, { capture: true, passive: true });
+    addEventListener("scroll", onScroll, { passive: true });
+    document.addEventListener("scroll", onBoxScroll, { capture: true, passive: true });
+    document.documentElement.addEventListener("pointerleave", onPointerLeave);
+  }
 
   const end = () => {
     stopped = true;
@@ -134,9 +197,13 @@ export default defineUnlistedScript(() => {
     controller = null;
     overlay.remove();
     resources.disconnect();
+    removeEventListener("message", onFrameMessage);
+    removeEventListener("resize", onResize);
     removeEventListener("pointermove", onPointerMove, { capture: true });
     removeEventListener("scroll", onScroll);
     document.removeEventListener("scroll", onBoxScroll, { capture: true });
+    for (const root of shadowRoots) root.removeEventListener("scroll", onBoxScroll, { capture: true });
+    shadowRoots.clear();
     document.documentElement.removeEventListener("pointerleave", onPointerLeave);
     flags[RUNNING] = false;
   };
@@ -161,7 +228,10 @@ export default defineUnlistedScript(() => {
       recorder = null;
       if (!stopped && !frozen) setTimeout(connect, 200);
     });
+    send({ type: "token", token });
     begin();
+    linked = false;
+    askParent();
   };
 
   addEventListener("pagehide", (event) => {

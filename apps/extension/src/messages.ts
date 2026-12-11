@@ -3,12 +3,15 @@ import type { Cursor } from "@tandem/wire";
 
 export type RecorderMessage =
   | { type: "snapshot"; snapshot: Snapshot; fills: Fill[]; since: number }
-  | { type: "batch"; batch: Batch; since: number }
+  | { type: "batch"; batch: Batch; since: number; sent: number }
+  | { type: "viewport"; width: number; height: number }
   | { type: "pointer"; anchor: Anchor | null }
   | { type: "scroll"; position: ScrollPosition }
   | { type: "asset-data"; id: number; ok: true; data: string }
   | { type: "asset-data"; id: number; ok: false; reason: string; loaded: boolean }
-  | { type: "box-scroll"; id: number; top: number; left: number };
+  | { type: "box-scroll"; id: number; top: number; left: number }
+  | { type: "token"; token: string }
+  | { type: "link"; parentToken: string; node: number };
 
 export type ToRecorder =
   | { type: "resync" }

@@ -3,9 +3,12 @@ import type { Anchor, Batch, ControlAction, Fill, ScrollPosition, Snapshot } fro
 export type Cursor = Anchor & { peer: string; name: string; color: string };
 
 export type HostMessage =
-  | { type: "snapshot"; snapshot: Snapshot; since: number }
-  | { type: "fills"; fills: Fill[] }
-  | { type: "batch"; batch: Batch; since: number; replay?: boolean }
+  | { type: "snapshot"; snapshot: Snapshot; since: number; frame?: number }
+  | { type: "fills"; fills: Fill[]; frame?: number }
+  | { type: "batch"; batch: Batch; since: number; sent?: number; replay?: boolean; frame?: number }
+  | { type: "viewport"; width: number; height: number }
+  | { type: "frame"; frame: number; parent: number; node: number }
+  | { type: "frame-gone"; frame: number }
   | { type: "pong"; sent: number; host: number }
   | { type: "waiting" }
   | { type: "ended" }
@@ -23,7 +26,7 @@ export type ViewerMessage =
   | { type: "pointer"; anchor: Anchor | null }
   | { type: "tap"; anchor: Anchor }
   | { type: "asset"; id: number; url: string }
-  | { type: "control"; action: ControlAction };
+  | { type: "control"; action: ControlAction; frame?: number };
 
 export type SignalFromServer =
   | { type: "hello"; iceServers: RTCIceServer[] }

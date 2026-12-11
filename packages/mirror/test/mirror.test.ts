@@ -273,3 +273,24 @@ describe("switching away from the tab", () => {
     recorder.stop();
   });
 });
+
+describe("frames", () => {
+  it("never loads a site's own iframes when isolating frames", async () => {
+    const { frame } = await import("./helpers.ts");
+    const { ChangeRecorder, Mirror } = await import("../src/index.ts");
+    const host = await frame(`<html><body><iframe id="f" src="https://example.invalid/ad" sandbox="allow-scripts" width="300" height="100"></iframe></body></html>`);
+    const viewer = await frame("<html><body></body></html>", true);
+    const recorder = new ChangeRecorder(host, { schedule: () => {} });
+    const mirror = new Mirror(viewer, undefined, undefined, true);
+    mirror.applySnapshot(recorder.start());
+    const copy = viewer.getElementById("f")!;
+    expect(copy.hasAttribute("src")).toBe(false);
+    expect(copy.hasAttribute("sandbox")).toBe(false);
+    expect(copy.getAttribute("width")).toBe("300");
+    host.getElementById("f")!.setAttribute("src", "https://example.invalid/other");
+    host.getElementById("f")!.setAttribute("srcdoc", "<b>hi</b>");
+    mirror.applyBatch(recorder.flush()!);
+    expect(copy.hasAttribute("src")).toBe(false);
+    expect(copy.hasAttribute("srcdoc")).toBe(false);
+  });
+});
