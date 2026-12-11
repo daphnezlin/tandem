@@ -1,0 +1,582 @@
+{
+  "summary": {
+    "sites": 20,
+    "measured": 16,
+    "blocked": 2,
+    "failed": 2,
+    "runsPerSite": 3,
+    "meanFidelity": 87.5,
+    "medianFidelity": 99.85,
+    "sitesAbove95": 10,
+    "medianSerializeMs": 7.449999999999999,
+    "medianSnapshotGzipKB": 72.65,
+    "totalChanges": 17186,
+    "totalOps": 8789,
+    "medianOpsGzipKBPerMin": 30.299999999999997,
+    "totalMissing": 0
+  },
+  "results": [
+    {
+      "url": "https://en.wikipedia.org/wiki/University_of_Waterloo",
+      "ok": true,
+      "nodes": 8072,
+      "blocked": false,
+      "features": {
+        "canvas": 0,
+        "iframes": 0,
+        "video": 0,
+        "shadowRoots": 0,
+        "scriptStyles": 0
+      },
+      "fontsHost": 0,
+      "fontsViewer": 0,
+      "serializeMs": 33.2,
+      "snapshotKB": 1858.7,
+      "snapshotGzipKB": 238.9,
+      "records": 100,
+      "changes": 100,
+      "ops": 74,
+      "batches": 26,
+      "opsKBPerMin": 51.6,
+      "opsGzipKBPerMin": 3.6,
+      "missing": 0,
+      "brokenStyles": [],
+      "fidelity": 100,
+      "fidelityRange": [
+        100,
+        100
+      ]
+    },
+    {
+      "url": "https://github.com/microsoft/vscode",
+      "ok": true,
+      "nodes": 2723,
+      "blocked": false,
+      "features": {
+        "canvas": 0,
+        "iframes": 0,
+        "video": 0,
+        "shadowRoots": 49,
+        "scriptStyles": 0
+      },
+      "fontsHost": 0,
+      "fontsViewer": 0,
+      "serializeMs": 10.5,
+      "snapshotKB": 650.4,
+      "snapshotGzipKB": 92.8,
+      "records": 0,
+      "changes": 0,
+      "ops": 0,
+      "batches": 0,
+      "opsKBPerMin": 0,
+      "opsGzipKBPerMin": 0,
+      "missing": 0,
+      "brokenStyles": [],
+      "fidelity": 100,
+      "fidelityRange": [
+        100,
+        100
+      ]
+    },
+    {
+      "url": "https://www.bbc.com/news",
+      "ok": true,
+      "nodes": 1445,
+      "blocked": false,
+      "features": {
+        "canvas": 0,
+        "iframes": 21,
+        "video": 0,
+        "shadowRoots": 0,
+        "scriptStyles": 1
+      },
+      "fontsHost": 10,
+      "fontsViewer": 10,
+      "serializeMs": 5,
+      "snapshotKB": 336.1,
+      "snapshotGzipKB": 51.8,
+      "records": 113,
+      "changes": 163,
+      "ops": 117,
+      "batches": 27,
+      "opsKBPerMin": 92.4,
+      "opsGzipKBPerMin": 16.2,
+      "missing": 0,
+      "brokenStyles": [],
+      "fidelity": 46.5,
+      "fidelityRange": [
+        46.2,
+        46.5
+      ]
+    },
+    {
+      "url": "https://www.cbc.ca/news",
+      "ok": false,
+      "error": "Error: page.goto: net::ERR_HTTP2_PROTOCOL_ERROR at https://www.cbc.ca/news"
+    },
+    {
+      "url": "https://developer.mozilla.org/en-US/docs/Web/API/MutationObserver",
+      "ok": true,
+      "nodes": 668,
+      "blocked": false,
+      "features": {
+        "canvas": 0,
+        "iframes": 0,
+        "video": 0,
+        "shadowRoots": 24,
+        "scriptStyles": 0
+      },
+      "fontsHost": 3,
+      "fontsViewer": 3,
+      "serializeMs": 7.6,
+      "snapshotKB": 567.8,
+      "snapshotGzipKB": 68.1,
+      "records": 22,
+      "changes": 22,
+      "ops": 20,
+      "batches": 11,
+      "opsKBPerMin": 8.4,
+      "opsGzipKBPerMin": 1.2,
+      "missing": 0,
+      "brokenStyles": [],
+      "fidelity": 99.9,
+      "fidelityRange": [
+        99.9,
+        99.9
+      ]
+    },
+    {
+      "url": "https://news.ycombinator.com",
+      "ok": true,
+      "nodes": 785,
+      "blocked": false,
+      "features": {
+        "canvas": 0,
+        "iframes": 0,
+        "video": 0,
+        "shadowRoots": 0,
+        "scriptStyles": 0
+      },
+      "fontsHost": 0,
+      "fontsViewer": 0,
+      "serializeMs": 3.2,
+      "snapshotKB": 86.1,
+      "snapshotGzipKB": 11.2,
+      "records": 0,
+      "changes": 0,
+      "ops": 0,
+      "batches": 0,
+      "opsKBPerMin": 0,
+      "opsGzipKBPerMin": 0,
+      "missing": 0,
+      "brokenStyles": [],
+      "fidelity": 100,
+      "fidelityRange": [
+        100,
+        100
+      ]
+    },
+    {
+      "url": "https://stackoverflow.com/questions",
+      "ok": true,
+      "nodes": 3279,
+      "blocked": false,
+      "features": {
+        "canvas": 0,
+        "iframes": 26,
+        "video": 0,
+        "shadowRoots": 0,
+        "scriptStyles": 0
+      },
+      "fontsHost": 0,
+      "fontsViewer": 0,
+      "serializeMs": 7.6,
+      "snapshotKB": 540.9,
+      "snapshotGzipKB": 68.3,
+      "records": 194,
+      "changes": 194,
+      "ops": 111,
+      "batches": 25,
+      "opsKBPerMin": 3421.2,
+      "opsGzipKBPerMin": 1371.6,
+      "missing": 0,
+      "brokenStyles": [],
+      "fidelity": 99.8,
+      "fidelityRange": [
+        91.8,
+        99.9
+      ]
+    },
+    {
+      "url": "https://www.reddit.com/r/uwaterloo",
+      "ok": true,
+      "nodes": 3273,
+      "blocked": false,
+      "features": {
+        "canvas": 0,
+        "iframes": 3,
+        "video": 0,
+        "shadowRoots": 1063,
+        "scriptStyles": 0
+      },
+      "fontsHost": 1,
+      "fontsViewer": 1,
+      "serializeMs": 43.5,
+      "snapshotKB": 3534.5,
+      "snapshotGzipKB": 615.3,
+      "records": 1133,
+      "changes": 1200,
+      "ops": 213,
+      "batches": 50,
+      "opsKBPerMin": 13887,
+      "opsGzipKBPerMin": 2421,
+      "missing": 0,
+      "brokenStyles": [],
+      "fidelity": 93.3,
+      "fidelityRange": [
+        93.3,
+        93.3
+      ]
+    },
+    {
+      "url": "https://www.nytimes.com",
+      "ok": true,
+      "nodes": 10,
+      "blocked": true,
+      "features": {
+        "canvas": 0,
+        "iframes": 1,
+        "video": 0,
+        "shadowRoots": 0,
+        "scriptStyles": 0
+      },
+      "fontsHost": 0,
+      "fontsViewer": 0,
+      "serializeMs": 1,
+      "snapshotKB": 1.4,
+      "snapshotGzipKB": 0.8,
+      "records": 0,
+      "changes": 0,
+      "ops": 0,
+      "batches": 0,
+      "opsKBPerMin": 0,
+      "opsGzipKBPerMin": 0,
+      "missing": 0,
+      "brokenStyles": [],
+      "fidelity": 100
+    },
+    {
+      "url": "https://www.theverge.com",
+      "ok": false,
+      "error": "TimeoutError: page.goto: Timeout 45000ms exceeded."
+    },
+    {
+      "url": "https://www.apple.com",
+      "ok": true,
+      "nodes": 1979,
+      "blocked": false,
+      "features": {
+        "canvas": 0,
+        "iframes": 0,
+        "video": 2,
+        "shadowRoots": 0,
+        "scriptStyles": 0
+      },
+      "fontsHost": 7,
+      "fontsViewer": 2,
+      "serializeMs": 12.4,
+      "snapshotKB": 435.5,
+      "snapshotGzipKB": 52.6,
+      "records": 195,
+      "changes": 302,
+      "ops": 266,
+      "batches": 21,
+      "opsKBPerMin": 522.6,
+      "opsGzipKBPerMin": 44.4,
+      "missing": 0,
+      "brokenStyles": [
+        "https://www.apple.com/wss/fonts?families=SF+Pro,v3|SF+Pro+Icons,v3 (net::ERR_ABORTED)"
+      ],
+      "fidelity": 99.4,
+      "fidelityRange": [
+        99.4,
+        99.4
+      ]
+    },
+    {
+      "url": "https://www.shopify.com",
+      "ok": true,
+      "nodes": 2004,
+      "blocked": false,
+      "features": {
+        "canvas": 1,
+        "iframes": 1,
+        "video": 15,
+        "shadowRoots": 0,
+        "scriptStyles": 0
+      },
+      "fontsHost": 1,
+      "fontsViewer": 1,
+      "serializeMs": 9.5,
+      "snapshotKB": 755.5,
+      "snapshotGzipKB": 108.3,
+      "records": 718,
+      "changes": 741,
+      "ops": 413,
+      "batches": 57,
+      "opsKBPerMin": 412.8,
+      "opsGzipKBPerMin": 50.4,
+      "missing": 0,
+      "brokenStyles": [],
+      "fidelity": 27.1,
+      "fidelityRange": [
+        26.8,
+        27.2
+      ]
+    },
+    {
+      "url": "https://stripe.com",
+      "ok": true,
+      "nodes": 3050,
+      "blocked": false,
+      "features": {
+        "canvas": 11,
+        "iframes": 3,
+        "video": 0,
+        "shadowRoots": 0,
+        "scriptStyles": 0
+      },
+      "fontsHost": 2,
+      "fontsViewer": 2,
+      "serializeMs": 7.6,
+      "snapshotKB": 730.4,
+      "snapshotGzipKB": 155.4,
+      "records": 1160,
+      "changes": 1378,
+      "ops": 718,
+      "batches": 247,
+      "opsKBPerMin": 1851,
+      "opsGzipKBPerMin": 375,
+      "missing": 0,
+      "brokenStyles": [],
+      "fidelity": 74.1,
+      "fidelityRange": [
+        73.8,
+        74.2
+      ]
+    },
+    {
+      "url": "https://www.figma.com",
+      "ok": true,
+      "nodes": 1713,
+      "blocked": false,
+      "features": {
+        "canvas": 2,
+        "iframes": 1,
+        "video": 0,
+        "shadowRoots": 18,
+        "scriptStyles": 2
+      },
+      "fontsHost": 2,
+      "fontsViewer": 4,
+      "serializeMs": 5.6,
+      "snapshotKB": 482.7,
+      "snapshotGzipKB": 76,
+      "records": 7249,
+      "changes": 7283,
+      "ops": 4208,
+      "batches": 401,
+      "opsKBPerMin": 2149.8,
+      "opsGzipKBPerMin": 139.8,
+      "missing": 0,
+      "brokenStyles": [],
+      "fidelity": 72.8,
+      "fidelityRange": [
+        71.2,
+        90.6
+      ]
+    },
+    {
+      "url": "https://www.canada.ca/en.html",
+      "ok": true,
+      "nodes": 1113,
+      "blocked": false,
+      "features": {
+        "canvas": 0,
+        "iframes": 2,
+        "video": 0,
+        "shadowRoots": 1,
+        "scriptStyles": 0
+      },
+      "fontsHost": 5,
+      "fontsViewer": 5,
+      "serializeMs": 3.7,
+      "snapshotKB": 199.2,
+      "snapshotGzipKB": 29.3,
+      "records": 0,
+      "changes": 0,
+      "ops": 0,
+      "batches": 0,
+      "opsKBPerMin": 0,
+      "opsGzipKBPerMin": 0,
+      "missing": 0,
+      "brokenStyles": [],
+      "fidelity": 100,
+      "fidelityRange": [
+        100,
+        100
+      ]
+    },
+    {
+      "url": "https://www.amazon.ca",
+      "ok": true,
+      "nodes": 2583,
+      "blocked": false,
+      "features": {
+        "canvas": 0,
+        "iframes": 1,
+        "video": 2,
+        "shadowRoots": 0,
+        "scriptStyles": 0
+      },
+      "fontsHost": 2,
+      "fontsViewer": 2,
+      "serializeMs": 7.2,
+      "snapshotKB": 891.9,
+      "snapshotGzipKB": 177.5,
+      "records": 5228,
+      "changes": 5376,
+      "ops": 2364,
+      "batches": 109,
+      "opsKBPerMin": 11501.4,
+      "opsGzipKBPerMin": 1936.8,
+      "missing": 0,
+      "brokenStyles": [],
+      "fidelity": 99.9,
+      "fidelityRange": [
+        99.8,
+        100
+      ]
+    },
+    {
+      "url": "https://www.youtube.com",
+      "ok": true,
+      "nodes": 2031,
+      "blocked": false,
+      "features": {
+        "canvas": 0,
+        "iframes": 2,
+        "video": 1,
+        "shadowRoots": 0,
+        "scriptStyles": 0
+      },
+      "fontsHost": 3,
+      "fontsViewer": 3,
+      "serializeMs": 5.5,
+      "snapshotKB": 398.3,
+      "snapshotGzipKB": 69.3,
+      "records": 0,
+      "changes": 0,
+      "ops": 0,
+      "batches": 0,
+      "opsKBPerMin": 0,
+      "opsGzipKBPerMin": 0,
+      "missing": 0,
+      "brokenStyles": [],
+      "fidelity": 100,
+      "fidelityRange": [
+        100,
+        100
+      ]
+    },
+    {
+      "url": "https://www.imdb.com",
+      "ok": true,
+      "nodes": 55,
+      "blocked": true,
+      "features": {
+        "canvas": 0,
+        "iframes": 0,
+        "video": 0,
+        "shadowRoots": 0,
+        "scriptStyles": 0
+      },
+      "fontsHost": 1,
+      "fontsViewer": 1,
+      "serializeMs": 0.8,
+      "snapshotKB": 13.6,
+      "snapshotGzipKB": 4.1,
+      "records": 0,
+      "changes": 0,
+      "ops": 0,
+      "batches": 0,
+      "opsKBPerMin": 0,
+      "opsGzipKBPerMin": 0,
+      "missing": 0,
+      "brokenStyles": [],
+      "fidelity": 100
+    },
+    {
+      "url": "https://www.allrecipes.com",
+      "ok": true,
+      "nodes": 2585,
+      "blocked": false,
+      "features": {
+        "canvas": 0,
+        "iframes": 23,
+        "video": 0,
+        "shadowRoots": 0,
+        "scriptStyles": 0
+      },
+      "fontsHost": 4,
+      "fontsViewer": 0,
+      "serializeMs": 7.3,
+      "snapshotKB": 653,
+      "snapshotGzipKB": 110.2,
+      "records": 427,
+      "changes": 427,
+      "ops": 285,
+      "batches": 69,
+      "opsKBPerMin": 927,
+      "opsGzipKBPerMin": 231,
+      "missing": 0,
+      "brokenStyles": [],
+      "fidelity": 87.9,
+      "fidelityRange": [
+        48.3,
+        89.9
+      ]
+    },
+    {
+      "url": "https://docs.python.org/3/",
+      "ok": true,
+      "nodes": 501,
+      "blocked": false,
+      "features": {
+        "canvas": 0,
+        "iframes": 0,
+        "video": 0,
+        "shadowRoots": 0,
+        "scriptStyles": 0
+      },
+      "fontsHost": 0,
+      "fontsViewer": 0,
+      "serializeMs": 2.6,
+      "snapshotKB": 65.5,
+      "snapshotGzipKB": 10.2,
+      "records": 0,
+      "changes": 0,
+      "ops": 0,
+      "batches": 0,
+      "opsKBPerMin": 0,
+      "opsGzipKBPerMin": 0,
+      "missing": 0,
+      "brokenStyles": [],
+      "fidelity": 100,
+      "fidelityRange": [
+        100,
+        100
+      ]
+    }
+  ]
+}
