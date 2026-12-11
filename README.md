@@ -21,9 +21,9 @@ No installs for viewers, no screen sharing, no site integration. It works on sit
 
 | | |
 |---|---|
-| Visual fidelity on 17 real sites (Amazon, Reddit, GitHub, YouTube, Apple, MDN...) | 99.9% median, 13 of 17 at 95% or above |
-| Ops sent vs raw DOM mutations | about 47% fewer |
-| Snapshot time, median site | 12 ms |
+| Visual fidelity on 16 real sites (Amazon, Reddit, GitHub, YouTube, Apple, MDN...) | 99.9% median, 10 of 16 at 95% or above (the rest lean on canvas, video or rotating ads) |
+| Ops sent vs raw DOM mutations | about 49% fewer |
+| Snapshot time, median site | about 7 ms |
 | Time to first view after opening a link | about 150 ms on one machine, including when direct connections are blocked |
 | First view of a 4,000 post page | about 200 ms vs about 490 ms without splitting the snapshot |
 | End to end latency, DOM change on the host to paint on the viewer | 2 to 4 ms p50 direct on one machine, 86 ms p50 relayed from a laptop to a phone |
@@ -78,7 +78,7 @@ pnpm --filter @tandem/extension build
 - **Change stream.** A `MutationObserver` collects changes, and each flush reduces them to their net effect. Nodes added and removed in the same flush disappear, repeated attribute and text changes collapse into one op, and moved nodes are removed and re-added. New subtrees go out in reverse document order so every insert's `before` sibling already exists on the viewer.
 - **Styles added by JavaScript.** Libraries like emotion and styled-components insert rules with `insertRule`, so the `<style>` tag looks empty in the DOM. The recorder reads those rules from the CSSOM in the snapshot and streams later `insertRule` and `deleteRule` calls.
 - **Shadow DOM.** Open shadow roots are serialized with their host and observed like the rest of the page, including roots attached later. Constructed stylesheets in `adoptedStyleSheets` are sent once each and shared by id, so a page with a thousand components using the same sheet only sends it once.
-- **Frames.** Embedded pages (videos, demos, payment forms, ads) are separate documents, so the recorder is injected into every frame of the shared tab, including ones from other sites, and each frame streams its own snapshot and changes tagged with its frame id. Frames smaller than 40 by 40 pixels skip recording since they're almost always tracking pixels. A frame doesn't know which `<iframe>` element it lives in, so it asks its parent with `postMessage`, and the parent answers with that element's node id plus a random token naming the parent. The extension uses the tokens to work out the frame tree, and re-links frames whenever a parent takes a new snapshot. On the viewer, the mirror never loads a site's own iframe (`src`, `srcdoc` and `sandbox` are ignored); once a frame is linked, its `<iframe>` gets turned into another locked down mirror and the frame's stream is played into it. Clicks and typing inside a mirrored frame go back to that frame.
+- **Frames.** Embedded pages (videos, demos, payment forms, ads) are separate documents, so the recorder is injected into every frame of the shared tab, including ones from other sites, and each frame streams its own snapshot and changes tagged with its frame id. Frames smaller than 40 by 40 pixels wait to record until they grow, since they're almost always tracking pixels, but playgrounds like MDN's swap in a hidden output frame and show it once it loads. Background tabs don't get laid out, so there a frame starts recording right away. A frame doesn't know which `<iframe>` element it lives in, so it asks its parent with `postMessage`, and the parent answers with that element's node id plus a random token naming the parent. The extension uses the tokens to work out the frame tree, and re-links frames whenever a parent takes a new snapshot. On the viewer, the mirror never loads a site's own iframe (`src`, `srcdoc` and `sandbox` are ignored); once a frame is linked, its `<iframe>` gets turned into another locked down mirror and the frame's stream is played into it. Clicks and typing inside a mirrored frame go back to that frame.
 - **Media.** Play state and position of `<video>` and `<audio>` are copied. Viewer media is always muted and plays inline, and a paused video gets played and paused once so iPhones show its first frame instead of nothing.
 
 ### The extension
