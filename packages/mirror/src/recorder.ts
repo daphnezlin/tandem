@@ -67,7 +67,13 @@ export class ChangeRecorder {
     private doc: Document,
     private options: RecorderOptions = {},
   ) {
-    this.serializeOptions = { ...options, onShadowRoot: (root) => this.observe(root) };
+    this.serializeOptions = {
+      ...options,
+      onShadowRoot: (root) => {
+        this.observe(root);
+        options.onShadowRoot?.(root);
+      },
+    };
     this.observer = new MutationObserver((records) => {
       this.pending.push(...records);
       this.scheduleFlush();

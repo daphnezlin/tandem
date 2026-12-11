@@ -33,9 +33,10 @@ export default defineBackground(() => {
 
   const toOffscreen = (request: OffscreenRequest) => browser.runtime.sendMessage(request);
 
-  const inject = async (tabId: number) => {
-    await browser.scripting.executeScript({ target: { tabId }, files: ["/hooks.js"], world: "MAIN", injectImmediately: true });
-    await browser.scripting.executeScript({ target: { tabId }, files: ["/recorder.js"], injectImmediately: true });
+  const inject = async (tabId: number, frameId?: number) => {
+    const target = frameId === undefined ? { tabId, allFrames: true } : { tabId, frameIds: [frameId] };
+    await browser.scripting.executeScript({ target, files: ["/hooks.js"], world: "MAIN", injectImmediately: true });
+    await browser.scripting.executeScript({ target, files: ["/recorder.js"], injectImmediately: true });
   };
 
   const share = async (tabId: number): Promise<Share> => {
@@ -80,8 +81,8 @@ export default defineBackground(() => {
   });
 
   browser.webNavigation.onDOMContentLoaded.addListener(async ({ tabId, frameId }) => {
-    if (frameId !== 0 || !(await shares())[tabId]) return;
-    await inject(tabId).catch(() => {});
+    if (!(await shares())[tabId]) return;
+    await inject(tabId, frameId).catch(() => {});
   });
 
   browser.tabs.onRemoved.addListener((tabId) => {

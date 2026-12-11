@@ -21,6 +21,14 @@ const posts = Array.from(
 ).join("");
 
 const pages: Record<string, string> = {
+  "/framed": `<!doctype html><html><body><h1>outer</h1><iframe id="f" width="500" height="300"></iframe><iframe id="pixel" width="1" height="1" src="/pixel"></iframe></body></html>`,
+  "/inner": `<!doctype html><html><body><h2 id="inner">inside</h2><button id="b">add</button> <span id="n">0</span><iframe id="deep" width="300" height="120" src="/deep"></iframe>
+    <script>document.getElementById("b").addEventListener("click", () => { const n = document.getElementById("n"); n.textContent = String(Number(n.textContent) + 1); });</script></body></html>`,
+  "/shadowed": `<!doctype html><html><body><h1>outer</h1><div id="widget"></div>
+    <script>const root = document.getElementById("widget").attachShadow({ mode: "open" }); root.innerHTML = '<div id="side" style="height:100px;overflow:auto">' + "<p>row</p>".repeat(40) + '</div><iframe id="out" width="400" height="200"></iframe>';</script></body></html>`,
+  "/deep": `<!doctype html><html><body><p id="deepest">two levels down</p></body></html>`,
+  "/inner2": `<!doctype html><html><body><h2 id="inner">navigated</h2></body></html>`,
+  "/pixel": `<!doctype html><html><body><p id="tracker">pixel</p></body></html>`,
   "/huge": `<!doctype html><html><body style="margin:0"><header style="height:80px">feed</header>${posts}</body></html>`,
   "/icons.css": `@font-face { font-family: TandemIcons; src: url(fonts/icons.woff) format("woff"), url(fonts/icons.ttf) format("truetype"); }`,
   "/g": `<!doctype html><html><head><link rel="stylesheet" href="/icons.css"></head><body><span id="w" style="font: 20px TandemIcons, monospace">xxx</span></body></html>`,
@@ -385,6 +393,77 @@ describe("asset proxy", () => {
     }, secret);
     expect(status).toBe("error");
     expect(requested.filter((r) => r.path === "/secret.ttf" && r.origin !== SERVER)).toEqual([]);
+    await friend.close();
+  });
+});
+
+describe("iframes", () => {
+  it("mirrors frames from other origins, nested frames, live changes, clicks and navigation", async () => {
+    const host = await open("/framed");
+    const crossOrigin = origin.replace("127.0.0.1", "localhost");
+    await host.evaluate((url) => {
+      const frame = document.getElementById("f") as HTMLIFrameElement;
+      frame.src = url;
+      return new Promise((done) => frame.addEventListener("load", done, { once: true }));
+    }, `${crossOrigin}/inner`);
+    const link = await share(host);
+    await allowControl(host, true);
+    const friend = await chromium.launch({ executablePath: process.env.CHROME_PATH });
+    const viewer = await watch(link, await friend.newContext());
+    await expect.poll(() => viewer.mirror.locator("h1").textContent(), { timeout: 15_000 }).toBe("outer");
+
+    const inner = viewer.mirror.frameLocator("#f");
+    await expect.poll(() => inner.locator("#inner").textContent(), { timeout: 15_000 }).toBe("inside");
+    await expect.poll(() => inner.frameLocator("#deep").locator("#deepest").textContent(), { timeout: 15_000 }).toBe("two levels down");
+
+    const hostInner = host.frameLocator("#f");
+    await hostInner.locator("#inner").evaluate((el) => (el.textContent = "changed live"));
+    await expect.poll(() => inner.locator("#inner").textContent()).toBe("changed live");
+
+    await inner.locator("#b").click();
+    await expect.poll(() => hostInner.locator("#n").textContent()).toBe("1");
+    await expect.poll(() => inner.locator("#n").textContent()).toBe("1");
+
+    const pixel = await viewer.mirror.locator("#pixel").evaluate((el) => (el as HTMLIFrameElement).contentDocument?.body?.textContent ?? "");
+    expect(pixel).not.toContain("pixel");
+
+    await host.evaluate((url) => ((document.getElementById("f") as HTMLIFrameElement).src = url), `${crossOrigin}/inner2`);
+    await expect.poll(() => inner.locator("#inner").textContent(), { timeout: 15_000 }).toBe("navigated");
+    await friend.close();
+  });
+
+  it("mirrors frames and scrolled boxes inside shadow roots", async () => {
+    const host = await open("/shadowed");
+    const crossOrigin = origin.replace("127.0.0.1", "localhost");
+    await host.evaluate((url) => {
+      const frame = document.getElementById("widget")!.shadowRoot!.getElementById("out") as HTMLIFrameElement;
+      frame.src = url;
+      return new Promise((done) => frame.addEventListener("load", done, { once: true }));
+    }, `${crossOrigin}/inner`);
+    const link = await share(host);
+    const friend = await chromium.launch({ executablePath: process.env.CHROME_PATH });
+    const viewer = await watch(link, await friend.newContext());
+    await expect.poll(() => viewer.mirror.locator("h1").textContent(), { timeout: 15_000 }).toBe("outer");
+    await expect.poll(() => viewer.mirror.frameLocator("#out").locator("#inner").textContent(), { timeout: 15_000 }).toBe("inside");
+    await host.locator("#side").evaluate((el) => (el.scrollTop = 300));
+    await expect.poll(() => viewer.mirror.locator("#side").evaluate((el) => el.scrollTop)).toBe(300);
+    await friend.close();
+  });
+});
+
+describe("window size", () => {
+  it("follows the host resizing their window, including for people who join later", async () => {
+    const host = await open("/a");
+    const link = await share(host);
+    const friend = await chromium.launch({ executablePath: process.env.CHROME_PATH });
+    const viewer = await watch(link, await friend.newContext());
+    await expect.poll(() => viewer.mirror.locator("h1").textContent(), { timeout: 15_000 }).toBe("Page A");
+    await host.setViewportSize({ width: 600, height: 700 });
+    const frameWidth = (page: Page) => page.locator("#frame").evaluate((el) => (el as HTMLElement).style.width);
+    await expect.poll(() => frameWidth(viewer.page)).toBe("600px");
+    expect(await viewer.mirror.evaluate(() => innerWidth)).toBe(600);
+    const late = await watch(link, await friend.newContext());
+    await expect.poll(() => frameWidth(late.page), { timeout: 15_000 }).toBe("600px");
     await friend.close();
   });
 });
