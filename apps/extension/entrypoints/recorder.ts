@@ -1,4 +1,4 @@
-import { ChangeRecorder, Controller, anchorFor, caretOf, scrollPosition, selectedRange, splitSnapshot, type Anchor, type ControlAction } from "@tandem/mirror";
+import { CANVAS_CONTROL, CANVAS_EVENT, ChangeRecorder, Controller, anchorFor, caretOf, scrollPosition, selectedRange, splitSnapshot, type Anchor, type ControlAction } from "@tandem/mirror";
 import { now } from "@tandem/wire";
 import type { RecorderMessage, ToRecorder } from "../src/messages.ts";
 import { declaredFonts, fetchBytes, toBase64 } from "../src/assets.ts";
@@ -54,6 +54,16 @@ function record(flags: Record<symbol, boolean>, top: boolean) {
   };
 
   const send = (message: RecorderMessage) => port.postMessage(message);
+
+  const canvases = (command: "start" | "stop" | "key") => document.dispatchEvent(new CustomEvent(CANVAS_CONTROL, { detail: command }));
+
+  const onCanvas = (event: Event) => {
+    const raw = (event as CustomEvent).detail;
+    const id = recorder?.registry.get(event.composedPath()[0] as Node);
+    if (id === undefined || typeof raw !== "string") return;
+    send({ type: "canvas", id, message: JSON.parse(raw) });
+  };
+  document.addEventListener(CANVAS_EVENT, onCanvas, true);
 
   const tick = () =>
     new Promise<void>((done) => {
@@ -229,6 +239,8 @@ function record(flags: Record<symbol, boolean>, top: boolean) {
 
   const end = () => {
     stopped = true;
+    canvases("stop");
+    document.removeEventListener(CANVAS_EVENT, onCanvas, true);
     recorder?.stop();
     recorder = null;
     controller = null;
@@ -259,6 +271,10 @@ function record(flags: Record<symbol, boolean>, top: boolean) {
       else if (message.type === "cursors") overlay.render(message.cursors);
       else if (message.type === "tap") overlay.tap(message.cursor);
       else if (message.type === "fetch-asset") void fetchAsset(message.id, message.url);
+      else if (message.type === "canvas-key") {
+        canvases("start");
+        canvases("key");
+      } else if (message.type === "canvas-stop") canvases("stop");
       else if (message.type === "stop") {
         end();
         port.disconnect();
@@ -266,6 +282,7 @@ function record(flags: Record<symbol, boolean>, top: boolean) {
     });
     port.onDisconnect.addListener(() => {
       void browser.runtime.lastError;
+      canvases("stop");
       recorder?.stop();
       recorder = null;
       if (!stopped && !frozen) setTimeout(connect, 200);
@@ -279,6 +296,7 @@ function record(flags: Record<symbol, boolean>, top: boolean) {
   addEventListener("pagehide", (event) => {
     if (!event.persisted || stopped) return;
     frozen = true;
+    canvases("stop");
     recorder?.stop();
     recorder = null;
     port.disconnect();

@@ -1,4 +1,5 @@
 import {
+  CanvasPlayer,
   Mirror,
   anchorFor,
   applyScrollPosition,
@@ -59,6 +60,7 @@ const stats = {
   tapsSent: 0,
   timing: {} as Record<string, number>,
   hostWaits: [] as number[],
+  videoMessages: 0,
 };
 
 const mark = (step: string) => {
@@ -532,6 +534,13 @@ const primeVideos = () => {
   }
 };
 
+const canvasPlayer = new CanvasPlayer(() => send({ type: "keyframe" }));
+
+const canvasIn = (frameId: number, id: number) => () => {
+  const el = elementOf(mirrorOf(frameId)?.nodeOf(id));
+  return el?.tagName === "CANVAS" || el?.tagName === "VIDEO" ? (el as HTMLCanvasElement | HTMLVideoElement) : null;
+};
+
 const showSnapshot = (snapshot: Snapshot) => {
   mark("snapshot");
   mirror.applySnapshot(snapshot);
@@ -641,6 +650,9 @@ const onMessage = (message: HostMessage) => {
     followSoon();
   } else if (message.type === "asset") {
     answerAsset(message);
+  } else if (message.type === "canvas") {
+    stats.videoMessages++;
+    canvasPlayer.play(`${message.frame ?? 0}:${message.id}`, message.message, canvasIn(message.frame ?? 0, message.id));
   } else if (message.type === "caret") {
     const target = mirrorOf(message.frame ?? 0);
     const node = message.caret ? target?.nodeOf(message.caret.anchor.id) : undefined;
@@ -839,7 +851,8 @@ if (room) {
       const { socket, welcome, snapshot, painted, complete } = stats.timing;
       const waits = stats.hostWaits.slice(-200);
       const hostWait = waits.length ? `, host wait ${Math.round(percentile(waits, 50))}` : "";
-      statsLine.textContent = `page ${socket ?? "-"}, joined ${welcome ?? "-"}, data ${snapshot ?? "-"}, ready ${painted ?? "-"}, rest ${complete ?? "-"}${hostWait} ms`;
+      const video = canvasPlayer.stats;
+      statsLine.textContent = `page ${socket ?? "-"}, joined ${welcome ?? "-"}, data ${snapshot ?? "-"}, ready ${painted ?? "-"}, rest ${complete ?? "-"}${hostWait} ms, video ${stats.videoMessages} in, ${video.decoded} shown, ${video.errors} errors${video.lastError ? ` (${video.lastError})` : ""}`;
       return;
     }
     if (!recent.length && stats.timing.painted) parts.push(`ready in ${stats.timing.painted} ms`);

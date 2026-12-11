@@ -1,4 +1,4 @@
-import type { Anchor, Batch, Caret, ControlAction, Fill, ScrollPosition, Snapshot } from "@tandem/mirror";
+import type { Anchor, Batch, CanvasMessage, Caret, ControlAction, Fill, ScrollPosition, Snapshot } from "@tandem/mirror";
 
 export type Cursor = Anchor & { peer: string; name: string; color: string };
 
@@ -19,7 +19,8 @@ export type HostMessage =
   | { type: "scroll"; position: ScrollPosition }
   | { type: "asset"; id: number; ok: boolean; mime?: string; data?: string; reason?: string }
   | { type: "box-scroll"; id: number; top: number; left: number }
-  | { type: "caret"; caret: Caret | null; frame?: number };
+  | { type: "caret"; caret: Caret | null; frame?: number }
+  | { type: "canvas"; id: number; message: CanvasMessage; frame?: number };
 
 export type ViewerMessage =
   | { type: "ping"; sent: number }
@@ -27,7 +28,8 @@ export type ViewerMessage =
   | { type: "pointer"; anchor: Anchor | null }
   | { type: "tap"; anchor: Anchor }
   | { type: "asset"; id: number; url: string }
-  | { type: "control"; action: ControlAction; frame?: number };
+  | { type: "control"; action: ControlAction; frame?: number }
+  | { type: "keyframe" };
 
 export type SignalFromServer =
   | { type: "hello"; iceServers: RTCIceServer[] }

@@ -19,6 +19,7 @@ const MAX_LOG = 1000;
 const HIGH_WATER = 8 * 1024 * 1024;
 const LOW_WATER = 1024 * 1024;
 const MAX_CACHED_ASSETS = 200;
+const VIDEO_WATER = 256 * 1024;
 
 type Asset = { ok: true; mime: string; data: string } | { ok: false; reason: string };
 
@@ -51,6 +52,7 @@ type Viewer = {
   connection?: RTCPeerConnection;
   ready: boolean;
   behind: boolean;
+  needsKey: Set<string>;
 };
 
 class Session {
@@ -107,6 +109,10 @@ class Session {
       this.sendTo(message.peer, { type: "caret", caret: message.caret });
       return;
     }
+    if (message.type === "canvas") {
+      if (this.snapshot) this.broadcastVideo({ type: "canvas", id: message.id, message: message.message });
+      return;
+    }
     if (message.type === "box-scroll") {
       const box: HostMessage = { type: "box-scroll", id: message.id, top: message.top, left: message.left };
       this.boxes.set(message.id, box);
@@ -126,6 +132,7 @@ class Session {
       this.log = [];
       this.resyncing = false;
       this.broadcastEncoded(this.opening);
+      if (this.viewers.size) this.askForKeyframes();
       return;
     } else {
       if (!this.snapshot) return;
@@ -157,12 +164,15 @@ class Session {
       this.pageFetches.delete(message.id);
     } else if (message.type === "caret") {
       if (child.link) this.sendTo(message.peer, { type: "caret", caret: message.caret, frame });
+    } else if (message.type === "canvas") {
+      if (child.link && child.snapshot) this.broadcastVideo({ type: "canvas", id: message.id, message: message.message, frame });
     } else if (message.type === "snapshot") {
       child.snapshot = { type: "snapshot", snapshot: message.snapshot, since: message.since, frame };
       child.opening = [encode(child.snapshot), encode({ type: "fills", fills: message.fills, frame } satisfies HostMessage)];
       child.log = [];
       child.resyncing = false;
       if (child.link) this.broadcastEncoded(child.opening);
+      if (this.viewers.size) child.port.postMessage({ type: "canvas-key" } satisfies ToRecorder);
     } else if (message.type === "batch") {
       if (!child.snapshot) return;
       const batch: HostMessage = { type: "batch", batch: message.batch, since: message.since, frame };
@@ -339,6 +349,7 @@ class Session {
       connection,
       ready: false,
       behind: false,
+      needsKey: new Set(),
       decoder: new Decoder((message) => this.fromViewer(viewer, message as ViewerMessage)),
     };
     this.viewers.set(peer, viewer);
@@ -420,6 +431,11 @@ class Session {
     const viewer = this.viewers.get(peer);
     if (!viewer) return;
     this.viewers.delete(peer);
+    if (this.viewers.size === 0) {
+      const stop: ToRecorder = { type: "canvas-stop" };
+      this.toRecorder(stop);
+      for (const child of this.children.values()) child.port.postMessage(stop);
+    }
     this.clients.delete(peer);
     viewer.link.close();
     this.moveCursor(peer, null);
@@ -432,6 +448,8 @@ class Session {
     } else if (message.type === "resync") {
       if (this.snapshot) this.catchUp(viewer);
       else this.toRecorder({ type: "resync" });
+    } else if (message.type === "keyframe") {
+      this.askForKeyframes();
     } else if (message.type === "pointer") {
       this.moveCursor(viewer.peer, message.anchor);
       if (!this.share.control) return;
@@ -520,7 +538,46 @@ class Session {
     this.queue = this.queue.then(async () => {
       for (const frames of encoded) this.write(viewer, await frames);
       if (!viewer.behind) viewer.ready = true;
+      this.askForKeyframes();
     });
+  }
+
+  private broadcastVideo(message: Extract<HostMessage, { type: "canvas" }>) {
+    const key = `${message.frame ?? 0}:${message.id}`;
+    const startsClean = message.message.kind !== "frame" || message.message.key;
+    const encoded = encode(message);
+    this.queue = this.queue.then(async () => {
+      const frames = await encoded;
+      let skipped = false;
+      for (const viewer of this.viewers.values()) {
+        if (!viewer.ready) continue;
+        if (viewer.needsKey.has(key)) {
+          if (!startsClean) continue;
+          viewer.needsKey.delete(key);
+        }
+        if (viewer.link.buffered() > VIDEO_WATER) {
+          viewer.needsKey.add(key);
+          skipped = true;
+          continue;
+        }
+        this.write(viewer, frames);
+      }
+      if (skipped) this.askForKeyframesSoon();
+    });
+  }
+
+  private keyframeAsked = 0;
+
+  private askForKeyframesSoon() {
+    if (performance.now() - this.keyframeAsked < 1000) return;
+    this.keyframeAsked = performance.now();
+    this.askForKeyframes();
+  }
+
+  private askForKeyframes() {
+    const ask: ToRecorder = { type: "canvas-key" };
+    this.toRecorder(ask);
+    for (const child of this.children.values()) child.port.postMessage(ask);
   }
 }
 

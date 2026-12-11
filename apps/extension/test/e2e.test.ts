@@ -24,6 +24,22 @@ const pages: Record<string, string> = {
   "/framed": `<!doctype html><html><body><h1>outer</h1><iframe id="f" width="500" height="300"></iframe><iframe id="pixel" width="1" height="1" src="/pixel"></iframe></body></html>`,
   "/inner": `<!doctype html><html><body><h2 id="inner">inside</h2><button id="b">add</button> <span id="n">0</span><iframe id="deep" width="300" height="120" src="/deep"></iframe>
     <script>document.getElementById("b").addEventListener("click", () => { const n = document.getElementById("n"); n.textContent = String(Number(n.textContent) + 1); });</script></body></html>`,
+  "/canvas": `<!doctype html><html><body style="margin:0"><canvas id="flat" width="300" height="150"></canvas><div style="height:2000px"></div><canvas id="gl" width="200" height="200"></canvas>
+    <script>
+      const flat = document.getElementById("flat").getContext("2d");
+      flat.fillStyle = "rgb(255,0,0)"; flat.fillRect(0, 0, 300, 150);
+      window.paint = (color) => { flat.fillStyle = color; flat.fillRect(0, 0, 300, 150); };
+      const gl = document.getElementById("gl").getContext("webgl");
+      const loop = () => { gl.clearColor(0, 0.8, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT); requestAnimationFrame(loop); };
+      requestAnimationFrame(loop);
+    </script></body></html>`,
+  "/player": `<!doctype html><html><body style="margin:0"><canvas id="source" width="320" height="180" style="display:none"></canvas><video id="clip" muted playsinline style="width:320px;height:180px"></video>
+    <script>
+      const source = document.getElementById("source"); const paint = source.getContext("2d");
+      const loop = () => { paint.fillStyle = "rgb(0,0,255)"; paint.fillRect(0, 0, 320, 180); requestAnimationFrame(loop); }; loop();
+      const clip = document.getElementById("clip"); clip.srcObject = source.captureStream(30); clip.play();
+    </script></body></html>`,
+  "/embed": `<!doctype html><html><body><h1>embed</h1><vimeo-like id="host"></vimeo-like></body></html>`,
   "/notes": `<!doctype html><html><body><div id="notes" contenteditable="true" style="width:400px;min-height:100px"><p id="first">start</p></div><div id="widget"></div>
     <script>document.getElementById("widget").attachShadow({ mode: "open" }).innerHTML = '<div id="inner" contenteditable="true" style="width:400px;min-height:60px">deep</div>';</script></body></html>`,
   "/shadowed": `<!doctype html><html><body><h1>outer</h1><div id="widget"></div>
@@ -565,6 +581,67 @@ describe("iframes", () => {
     await expect.poll(() => viewer.mirror.frameLocator("#out").locator("#inner").textContent(), { timeout: 15_000 }).toBe("inside");
     await host.locator("#side").evaluate((el) => (el.scrollTop = 300));
     await expect.poll(() => viewer.mirror.locator("#side").evaluate((el) => el.scrollTop)).toBe(300);
+    await friend.close();
+  });
+});
+
+describe("canvas", () => {
+  const colorOf = (viewer: Awaited<ReturnType<typeof watch>>, selector: string) =>
+    viewer.mirror.locator(selector).evaluate((el) => {
+      const canvas = el as HTMLCanvasElement;
+      const context = canvas.getContext("2d");
+      if (!context) return "no context";
+      const [r, g, b, a] = context.getImageData(canvas.width >> 1, canvas.height >> 1, 1, 1).data;
+      return `${Math.round(r! / 51)}${Math.round(g! / 51)}${Math.round(b! / 51)}${Math.round(a! / 51)}`;
+    });
+
+  it("streams a video the viewer can't load itself, inside a shadow root and a frame from another site", async () => {
+    const host = await open("/embed");
+    const crossOrigin = origin.replace("127.0.0.1", "localhost");
+    await host.evaluate((url) => {
+      const root = document.getElementById("host")!.attachShadow({ mode: "open" });
+      const frame = document.createElement("iframe");
+      frame.id = "player";
+      frame.width = "360";
+      frame.height = "220";
+      frame.src = url;
+      root.append(frame);
+      return new Promise((done) => frame.addEventListener("load", done, { once: true }));
+    }, `${crossOrigin}/player`);
+    const link = await share(host);
+    const friend = await chromium.launch({ executablePath: process.env.CHROME_PATH });
+    const viewer = await watch(link, await friend.newContext());
+    const clip = viewer.mirror.frameLocator("#player").locator("#clip");
+    await expect.poll(() => clip.count(), { timeout: 15_000 }).toBe(1);
+    const shown = () =>
+      clip.evaluate((el) => {
+        const video = el as HTMLVideoElement;
+        if (video.readyState < 2) return "not playing";
+        const probe = document.createElement("canvas");
+        probe.width = 8;
+        probe.height = 8;
+        const context = probe.getContext("2d")!;
+        context.drawImage(video, 0, 0, 8, 8);
+        const [r, g, b] = context.getImageData(4, 4, 1, 1).data;
+        return `${Math.round(r! / 51)}${Math.round(g! / 51)}${Math.round(b! / 51)}`;
+      });
+    await expect.poll(shown, { timeout: 15_000 }).toBe("005");
+    await friend.close();
+  });
+
+  it("streams 2D and WebGL canvases as video, including ones below the host's screen and for late joiners", async () => {
+    const host = await open("/canvas");
+    const link = await share(host);
+    const friend = await chromium.launch({ executablePath: process.env.CHROME_PATH });
+    const viewer = await watch(link, await friend.newContext());
+    await expect.poll(() => viewer.mirror.locator("#flat").count(), { timeout: 15_000 }).toBe(1);
+    await expect.poll(() => colorOf(viewer, "#flat"), { timeout: 10_000 }).toBe("5005");
+    await expect.poll(() => colorOf(viewer, "#gl"), { timeout: 10_000 }).toBe("0405");
+    await host.evaluate(() => (window as unknown as { paint: (color: string) => void }).paint("rgb(0,0,255)"));
+    await expect.poll(() => colorOf(viewer, "#flat"), { timeout: 10_000 }).toBe("0055");
+    const late = await watch(link, await friend.newContext());
+    await expect.poll(() => colorOf(late, "#flat"), { timeout: 15_000 }).toBe("0055");
+    await expect.poll(() => colorOf(late, "#gl"), { timeout: 10_000 }).toBe("0405");
     await friend.close();
   });
 });

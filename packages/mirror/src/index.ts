@@ -7,3 +7,4 @@ export { installPageHooks, installDispatchingHooks, HOOK_EVENT, CONTROL_EVENT, t
 export { Controller, anchorFor, pointFor, elementOf, editableRoot, pointOf, caretOf, selectedRange, placeCaret, type ControlAction, type Anchor, type Point, type Caret } from "./control.ts";
 export { scrollPosition, applyScrollPosition, type ScrollPosition } from "./scroll.ts";
 export { splitSnapshot, type Fill } from "./split.ts";
+export { CanvasCapture, CanvasPlayer, installDispatchingCanvas, CANVAS_EVENT, CANVAS_CONTROL, type CanvasMessage, type Source } from "./canvas.ts";
