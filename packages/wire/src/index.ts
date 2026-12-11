@@ -1,9 +1,10 @@
-import type { Anchor, Batch, ControlAction, ScrollPosition, Snapshot } from "@tandem/mirror";
+import type { Anchor, Batch, ControlAction, Fill, ScrollPosition, Snapshot } from "@tandem/mirror";
 
 export type Cursor = Anchor & { peer: string; name: string; color: string };
 
 export type HostMessage =
   | { type: "snapshot"; snapshot: Snapshot; since: number }
+  | { type: "fills"; fills: Fill[] }
   | { type: "batch"; batch: Batch; since: number; replay?: boolean }
   | { type: "pong"; sent: number; host: number }
   | { type: "waiting" }

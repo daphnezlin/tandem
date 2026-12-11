@@ -1,4 +1,4 @@
-import { ChangeRecorder, Controller, anchorFor, scrollPosition, type Anchor } from "@tandem/mirror";
+import { ChangeRecorder, Controller, anchorFor, scrollPosition, splitSnapshot, type Anchor } from "@tandem/mirror";
 import { now } from "@tandem/wire";
 import type { RecorderMessage, ToRecorder } from "../src/messages.ts";
 import { declaredFonts, fetchBytes, toBase64 } from "../src/assets.ts";
@@ -50,7 +50,10 @@ export default defineUnlistedScript(() => {
       onBatch: (batch, stats) => send({ type: "batch", batch, since: stats.since }),
     });
     controller = new Controller(recorder.registry);
-    send({ type: "snapshot", snapshot: recorder.start(), since: now() });
+    const registry = recorder.registry;
+    const snapshot = recorder.start();
+    const fills = splitSnapshot(snapshot, (id) => registry.node(id), window);
+    send({ type: "snapshot", snapshot, fills, since: now() });
     sendScroll();
     for (const el of document.querySelectorAll("*")) {
       if (el !== document.documentElement && el !== document.body && (el.scrollTop || el.scrollLeft)) sendBox(el);

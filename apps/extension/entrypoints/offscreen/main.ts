@@ -45,6 +45,7 @@ class Session {
   private socket: WebSocket | null = null;
   private viewers = new Map<string, Viewer>();
   private snapshot: HostMessage | null = null;
+  private opening: Promise<Uint8Array[]>[] = [];
   private log: HostMessage[] = [];
   private resyncing = false;
   private queue: Promise<void> = Promise.resolve();
@@ -89,9 +90,12 @@ class Session {
     }
     if (message.type === "snapshot") {
       this.boxes.clear();
-      this.snapshot = message;
+      this.snapshot = { type: "snapshot", snapshot: message.snapshot, since: message.since };
+      this.opening = [encode(this.snapshot), encode({ type: "fills", fills: message.fills } satisfies HostMessage)];
       this.log = [];
       this.resyncing = false;
+      this.broadcastEncoded(this.opening);
+      return;
     } else {
       if (!this.snapshot) return;
       this.log.push(message);
@@ -106,6 +110,7 @@ class Session {
   recorderLeft() {
     this.recorder = null;
     this.snapshot = null;
+    this.opening = [];
     this.log = [];
     this.broadcast({ type: "waiting" });
   }
@@ -370,23 +375,28 @@ class Session {
   }
 
   private broadcast(message: HostMessage) {
-    const frames = encode(message);
+    this.broadcastEncoded([encode(message)]);
+  }
+
+  private broadcastEncoded(messages: Promise<Uint8Array[]>[]) {
     this.queue = this.queue.then(async () => {
-      const encoded = await frames;
-      for (const viewer of this.viewers.values()) if (viewer.ready) this.write(viewer, encoded);
+      for (const frames of messages) {
+        const encoded = await frames;
+        for (const viewer of this.viewers.values()) if (viewer.ready) this.write(viewer, encoded);
+      }
     });
   }
 
   private catchUp(viewer: Viewer) {
     viewer.ready = false;
     const history: HostMessage[] = this.snapshot
-      ? [this.snapshot, ...this.log.map((message) => ({ ...message, replay: true }))]
+      ? this.log.map((message) => ({ ...message, replay: true }))
       : [{ type: "waiting" }];
     history.push({ type: "control", allowed: this.share.control });
     if (this.snapshot && this.scroll) history.push(this.scroll);
     if (this.snapshot) history.push(...this.boxes.values());
     for (const cursor of this.cursors.values()) history.push({ type: "cursor", cursor });
-    const encoded = history.map((message) => encode(message));
+    const encoded = [...(this.snapshot ? this.opening : []), ...history.map((message) => encode(message))];
     this.queue = this.queue.then(async () => {
       for (const frames of encoded) this.write(viewer, await frames);
       if (!viewer.behind) viewer.ready = true;
