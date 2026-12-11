@@ -1,8 +1,8 @@
-import type { Anchor, Batch, ControlAction, ScrollPosition, Snapshot } from "@tandem/mirror";
+import type { Anchor, Batch, ControlAction, Fill, ScrollPosition, Snapshot } from "@tandem/mirror";
 import type { Cursor } from "@tandem/wire";
 
 export type RecorderMessage =
-  | { type: "snapshot"; snapshot: Snapshot; since: number }
+  | { type: "snapshot"; snapshot: Snapshot; fills: Fill[]; since: number }
   | { type: "batch"; batch: Batch; since: number }
   | { type: "pointer"; anchor: Anchor | null }
   | { type: "scroll"; position: ScrollPosition }

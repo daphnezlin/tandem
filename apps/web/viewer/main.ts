@@ -53,6 +53,11 @@ const stats = {
   rtt: 0,
   pointerdowns: {} as Record<string, number>,
   tapsSent: 0,
+  timing: {} as Record<string, number>,
+};
+
+const mark = (step: string) => {
+  stats.timing[step] ??= Math.round(performance.now());
 };
 Object.assign(window, { tandem: stats });
 
@@ -78,6 +83,17 @@ const percentile = (values: number[], p: number) => {
 };
 
 const room = location.pathname.match(/^\/r\/([A-Za-z0-9_-]{16,64})$/)?.[1];
+
+const socketUrl = `${location.origin.replace(/^http/, "ws")}/api/rooms/${room}/ws?role=viewer&client=${clientId}`;
+let early: { socket: WebSocket; buffered: MessageEvent[] } | null = null;
+if (room) {
+  const opening = new WebSocket(socketUrl);
+  opening.binaryType = "arraybuffer";
+  const buffered: MessageEvent[] = [];
+  opening.onmessage = (event) => buffered.push(event);
+  opening.onopen = () => mark("socket");
+  early = { socket: opening, buffered };
+}
 
 const MIRROR_POLICY = "script-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'";
 
@@ -390,6 +406,7 @@ const primeVideos = () => {
 };
 
 const showSnapshot = (snapshot: Snapshot) => {
+  mark("snapshot");
   mirror.applySnapshot(snapshot);
   stats.snapshots++;
   viewport = snapshot.viewport;
@@ -399,6 +416,9 @@ const showSnapshot = (snapshot: Snapshot) => {
   status.title = relayReason;
   primeVideos();
   hostScroll = null;
+  mark("applied");
+  if (document.visibilityState === "visible") requestAnimationFrame(() => mark("painted"));
+  else mark("painted");
   hostBoxes.clear();
   Object.assign(stats, { relayReason });
   fit();
@@ -460,6 +480,11 @@ const onMessage = (message: HostMessage) => {
     if (message.cursor.peer === me) return;
     cursors.set(message.cursor.peer, message.cursor);
     showCursors();
+  } else if (message.type === "fills") {
+    mirror.applyFills(message.fills);
+    mark("complete");
+    primeVideos();
+    followSoon();
   } else if (message.type === "asset") {
     answerAsset(message);
   } else if (message.type === "box-scroll") {
@@ -483,9 +508,22 @@ const onMessage = (message: HostMessage) => {
   }
 };
 
+let inbox: Promise<void> = Promise.resolve();
+
+const afterPaint = () =>
+  document.visibilityState === "visible"
+    ? new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)))
+    : Promise.resolve();
+
 const received = (message: unknown, bytes: number) => {
   stats.bytes += bytes;
-  onMessage(message as HostMessage);
+  const hostMessage = message as HostMessage;
+  if (hostMessage.type === "pong" || hostMessage.type === "asset") {
+    onMessage(hostMessage);
+    return;
+  }
+  if (hostMessage.type === "fills") inbox = inbox.then(afterPaint);
+  inbox = inbox.then(() => onMessage(hostMessage)).catch(() => {});
 };
 const decoder = new Decoder(received);
 let relayDecoder = new Decoder(received);
@@ -509,7 +547,7 @@ const useRelay = (reason: string) => {
   relayDecoder = new Decoder(received);
   if (socket.readyState !== WebSocket.OPEN) return;
   socket.send(JSON.stringify({ type: "relay" }));
-  setStatus("Connecting through relay");
+  setStatus("Connecting");
   send({ type: "ping", sent: now() });
 };
 
@@ -518,9 +556,10 @@ const expectHost = () => {
     useRelay("forced");
     return;
   }
-  clearTimeout(watchdog);
+  if (channel?.readyState === "open") return;
+  useRelay("connecting directly");
   watchdog = setTimeout(() => {
-    if (channel?.readyState !== "open") useRelay(`no direct connection after ${DIRECT_TIMEOUT_MS / 1000}s`);
+    if (relayed) relayReason = `no direct connection after ${DIRECT_TIMEOUT_MS / 1000}s`;
   }, DIRECT_TIMEOUT_MS);
 };
 
@@ -531,7 +570,9 @@ const newPeer = () => {
   };
   connection.onconnectionstatechange = () => {
     if (connection !== peer) return;
-    if (connection.connectionState === "failed" && !relayed) useRelay("direct connection failed");
+    if (connection.connectionState !== "failed") return;
+    if (relayed) relayReason = "direct connection failed";
+    else useRelay("direct connection failed");
   };
   connection.ondatachannel = ({ channel: opened }) => {
     opened.binaryType = "arraybuffer";
@@ -572,7 +613,9 @@ const handleSignal = async (data: SignalData) => {
 };
 
 const connect = () => {
-  socket = new WebSocket(`${location.origin.replace(/^http/, "ws")}/api/rooms/${room}/ws?role=viewer&client=${clientId}`);
+  const reuse = early && early.socket.readyState <= WebSocket.OPEN ? early : null;
+  early = null;
+  socket = reuse?.socket ?? new WebSocket(socketUrl);
   socket.binaryType = "arraybuffer";
   socket.onmessage = ({ data }) => {
     if (data instanceof ArrayBuffer) {
@@ -581,6 +624,7 @@ const connect = () => {
     }
     const message = JSON.parse(data as string) as SignalFromServer;
     if (message.type === "welcome") {
+      mark("welcome");
       me = message.peer;
       iceServers = message.iceServers;
       setStatus(message.host ? "Connecting" : "Waiting for the host");
@@ -598,6 +642,7 @@ const connect = () => {
       signals = signals.then(() => handleSignal(message.data)).catch(() => {});
     }
   };
+  for (const event of reuse?.buffered ?? []) socket.onmessage(event);
   socket.onclose = ({ code }) => {
     clearTimeout(watchdog);
     if (code === 4001) {
@@ -612,12 +657,23 @@ const connect = () => {
   };
 };
 
+let showTiming = false;
+statsLine.addEventListener("click", () => {
+  showTiming = !showTiming;
+});
+
 if (room) {
   connect();
   setInterval(() => send({ type: "ping", sent: now() }), 2000);
   setInterval(() => {
     const recent = stats.latencies.slice(-200);
     const parts = [];
+    if (showTiming) {
+      const { socket, welcome, snapshot, painted, complete } = stats.timing;
+      statsLine.textContent = `page ${socket ?? "-"}, joined ${welcome ?? "-"}, data ${snapshot ?? "-"}, ready ${painted ?? "-"}, rest ${complete ?? "-"} ms`;
+      return;
+    }
+    if (!recent.length && stats.timing.painted) parts.push(`ready in ${stats.timing.painted} ms`);
     if (recent.length) parts.push(`${Math.round(percentile(recent, 50))} ms p50`);
     if (stats.rtt) parts.push(`${Math.round(stats.rtt)} ms rtt`);
     parts.push(`${(stats.bytes / 1024).toFixed(0)} KB`);

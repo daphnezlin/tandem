@@ -1,3 +1,4 @@
+import type { Fill } from "./split.ts";
 import type { Batch, FormProps, NodeId, Op, SerializedNode, ShadowNode, SheetDef, Snapshot } from "./protocol.ts";
 
 const HTML_NS = "http://www.w3.org/1999/xhtml";
@@ -37,6 +38,17 @@ export class Mirror {
     if (old) this.doc.replaceChild(root, old);
     else this.doc.appendChild(root);
     this.doc.adoptedStyleSheets = this.sheetList(snapshot.adopted ?? []);
+  }
+
+  applyFills(fills: Fill[]): void {
+    for (const fill of fills) {
+      const parent = this.nodes.get(fill.parent);
+      if (!parent) {
+        this.missing++;
+        continue;
+      }
+      for (const child of fill.children) parent.appendChild(this.build(child));
+    }
   }
 
   applyBatch(batch: Batch): boolean {

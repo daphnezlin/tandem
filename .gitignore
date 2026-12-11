@@ -10,3 +10,4 @@ test-results
 .wrangler
 .dev.vars
 viewer-iphone.png
+.output-test

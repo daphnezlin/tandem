@@ -55,6 +55,7 @@ header {
 
 #stats {
   margin-left: auto;
+  cursor: pointer;
   color: #888;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;

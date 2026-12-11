@@ -15,7 +15,13 @@ const rows = Array.from({ length: 300 }, (_, i) => `<p id="r${i}" style="height:
 const font = readFileSync(resolve(import.meta.dirname, "fixtures/wide.ttf"));
 const requested: { path: string; origin: string }[] = [];
 
+const posts = Array.from(
+  { length: 4000 },
+  (_, i) => `<article id="p${i}" style="padding:8px;border-bottom:1px solid #ddd"><h3>Post ${i}</h3><p>Some text for post number ${i}, with <a href="/x${i}">a link</a> and <b>bold words</b>.</p></article>`,
+).join("");
+
 const pages: Record<string, string> = {
+  "/huge": `<!doctype html><html><body style="margin:0"><header style="height:80px">feed</header>${posts}</body></html>`,
   "/icons.css": `@font-face { font-family: TandemIcons; src: url(fonts/icons.woff) format("woff"), url(fonts/icons.ttf) format("truetype"); }`,
   "/g": `<!doctype html><html><head><link rel="stylesheet" href="/icons.css"></head><body><span id="w" style="font: 20px TandemIcons, monospace">xxx</span></body></html>`,
   "/f": `<!doctype html><html><head><style>@font-face { font-family: TandemTest; src: url(/wide.ttf); }</style></head><body><span id="w" style="font: 20px TandemTest, monospace">xxx</span></body></html>`,
@@ -68,7 +74,7 @@ async function waitFor(url: string) {
 beforeAll(async () => {
   const root = resolve(import.meta.dirname, "..");
   const web = resolve(root, "../web");
-  execSync("pnpm exec wxt build", { cwd: root, stdio: "ignore", env: { ...process.env, WXT_SERVER_URL: SERVER } });
+  execSync("pnpm exec wxt build", { cwd: root, stdio: "ignore", env: { ...process.env, WXT_SERVER_URL: SERVER, TANDEM_TEST_BUILD: "1" } });
   execSync("pnpm exec vite build", { cwd: web, stdio: "ignore" });
   worker = spawn(
     "pnpm",
@@ -103,7 +109,7 @@ beforeAll(async () => {
   const address = site.address();
   origin = `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`;
 
-  const extension = resolve(root, ".output/chrome-mv3");
+  const extension = resolve(root, ".output-test/chrome-mv3");
   context = await chromium.launchPersistentContext("", {
     channel: "chromium",
     executablePath: process.env.CHROME_PATH,
@@ -383,6 +389,23 @@ describe("asset proxy", () => {
   });
 });
 
+describe("first view", () => {
+  it("shows what's on screen first on a huge page and fills in the rest right after", async () => {
+    const host = await open("/huge");
+    const link = await share(host);
+    const friend = await chromium.launch({ executablePath: process.env.CHROME_PATH });
+    const viewer = await watch(link, await friend.newContext());
+    await expect.poll(() => viewer.mirror.locator("#p3999").count(), { timeout: 15_000 }).toBe(1);
+    expect(await viewer.mirror.locator("article").count()).toBe(4000);
+    const timing = await viewer.page.evaluate(() => (window as unknown as { tandem: { timing: Record<string, number> } }).tandem.timing);
+    console.log(`huge page ready in ${timing.painted} ms, rest by ${timing.complete} ms`, JSON.stringify(timing));
+    expect(timing.painted).toBeLessThanOrEqual(timing.complete!);
+    await host.evaluate(() => document.getElementById("p3990")!.append(" edited"));
+    await expect.poll(() => viewer.mirror.locator("#p3990").textContent()).toContain("edited");
+    await friend.close();
+  });
+});
+
 describe("follow mode", () => {
   const topOf = (target: Page | Frame, selector: string) => target.locator(selector).evaluate((el) => Math.round(el.getBoundingClientRect().top));
 
@@ -513,6 +536,8 @@ describe("sharing a tab over WebRTC", () => {
     const friend = await chromium.launch({ executablePath: process.env.CHROME_PATH });
     const viewer = await watch(link, await friend.newContext());
     await expect.poll(() => viewer.mirror.locator("h1").textContent(), { timeout: 15_000 }).toBe("Page A");
+    const timing = await viewer.page.evaluate(() => (window as unknown as { tandem: { timing: Record<string, number> } }).tandem.timing);
+    console.log(`viewer ready in ${timing.painted} ms`, JSON.stringify(timing));
     await host.bringToFront();
     await new Promise((done) => setTimeout(done, 2500));
 
@@ -550,6 +575,9 @@ describe("sharing a tab over WebRTC", () => {
     const viewer = await watch(link, blocked);
     await expect.poll(() => viewer.page.locator("#status").textContent(), { timeout: 20_000 }).toBe("Live, relayed");
     expect(await viewer.mirror.locator("h1").textContent()).toBe("Page A");
+    const timing = await viewer.page.evaluate(() => (window as unknown as { tandem: { timing: Record<string, number> } }).tandem.timing);
+    console.log(`blocked viewer ready in ${timing.painted} ms`, JSON.stringify(timing));
+    expect(timing.painted).toBeLessThan(2500);
 
     await host.evaluate(() => {
       const li = document.createElement("li");
