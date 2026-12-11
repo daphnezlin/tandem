@@ -19,6 +19,7 @@ const headed = args.includes("--headed");
 const proxy = !args.includes("--no-proxy");
 const runs = Number(flag("runs", "3"));
 const viewport = { width: 1280, height: 800 };
+const VIEWER_URL = "https://viewer.tandem.test/";
 
 const sites = readFileSync(sitesFile, "utf8")
   .split("\n")
@@ -54,6 +55,7 @@ interface Result {
   opsKBPerMin?: number;
   opsGzipKBPerMin?: number;
   missing?: number;
+  brokenStyles?: string[];
   fidelity?: number;
   fidelityRange?: [number, number];
 }
@@ -145,7 +147,9 @@ async function measure(url: string): Promise<Result> {
     if (proxy) {
       await viewer.route("**/*", async (route) => {
         const request = route.request();
-        if (request.resourceType() !== "font") return route.continue();
+        const type = request.resourceType();
+        const corsImage = type === "image" && (await request.allHeaders())["sec-fetch-mode"] === "cors";
+        if (type !== "font" && !corsImage) return route.continue();
         try {
           const response = await context.request.fetch(request, { maxRedirects: 5, timeout: 15_000 });
           const headers: Record<string, string> = { ...response.headers(), "access-control-allow-origin": "*" };
@@ -158,7 +162,19 @@ async function measure(url: string): Promise<Result> {
         }
       });
     }
-    await viewer.setContent("<!doctype html><html><head></head><body></body></html>");
+    await viewer.route(`${VIEWER_URL}**`, (route) =>
+      route.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><html><head></head><body></body></html>" }),
+    );
+    const brokenStyles: string[] = [];
+    viewer.on("requestfailed", (request) => {
+      if (request.resourceType() === "stylesheet") brokenStyles.push(`${request.url().slice(0, 80)} (${request.failure()?.errorText})`);
+    });
+    viewer.on("response", (response) => {
+      if (response.request().resourceType() === "stylesheet" && response.status() >= 400) {
+        brokenStyles.push(`${response.url().slice(0, 80)} (status ${response.status()})`);
+      }
+    });
+    await viewer.goto(VIEWER_URL);
     await inject(viewer);
     const missing = await viewer.evaluate(
       ({ snapshot, batches }: { snapshot: Snapshot; batches: Batch[] }) => {
@@ -225,6 +241,7 @@ async function measure(url: string): Promise<Result> {
       opsKBPerMin: round(kb(opsJson.length) / minutes),
       opsGzipKBPerMin: round(kb(gzipSync(opsJson).length) / minutes),
       missing,
+      brokenStyles,
       fidelity: round(fidelity * 100),
     };
   } catch (error) {
@@ -264,7 +281,10 @@ for (const url of sites) {
   results.push(r);
   if (!r.ok) console.log(`failed: ${r.error}`);
   else if (r.blocked) console.log(`blocked (only ${r.nodes} elements, probably a bot check)`);
-  else console.log(`${r.fidelity}% fidelity (range ${r.fidelityRange![0]} to ${r.fidelityRange![1]}), ${r.serializeMs} ms snapshot`);
+  else {
+    console.log(`${r.fidelity}% fidelity (range ${r.fidelityRange![0]} to ${r.fidelityRange![1]}), ${r.serializeMs} ms snapshot`);
+    for (const style of r.brokenStyles ?? []) console.log(`  stylesheet didn't load in the viewer: ${style}`);
+  }
 }
 await browser.close();
 
@@ -295,6 +315,6 @@ for (const r of ok) {
     `${r.url} | ${r.fidelity} | ${r.serializeMs} | ${r.snapshotGzipKB} | ${r.changes} -> ${r.ops} | ${r.opsGzipKBPerMin} | ${r.fontsHost}/${r.fontsViewer} | ${f.canvas} ${f.iframes} ${f.video} ${f.shadowRoots} ${f.scriptStyles}`,
   );
 }
-console.log(`\nasset proxy: ${proxy ? "on (simulates the planned host-side asset proxy)" : "off"}`);
+console.log(`\nasset proxy: ${proxy ? "on for fonts and CORS images, like the extension's" : "off"}`);
 console.log("summary", summary);
 console.log(`saved results/${stamp}/ (screenshots for sites under 95%)`);

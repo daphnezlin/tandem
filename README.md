@@ -136,9 +136,9 @@ pnpm bench
 pnpm bench --sites my-sites.txt --seconds 20 --runs 5
 ```
 
-For every site in `bench/sites.txt` it loads the page, starts recording, scrolls for a while, rebuilds the page in a second tab from the snapshot and the recorded batches, and compares screenshots. Media is paused and animations are frozen on both sides first so timing doesn't count as a difference. Each site runs three times and the median is reported, since ads and live content make single runs noisy. It reports visual fidelity, snapshot time and size, mutation records vs emitted ops, and bandwidth per minute. Results go to `bench/results/`.
+For every site in `bench/sites.txt` it loads the page, starts recording, scrolls for a while, rebuilds the page in a second tab from the snapshot and the recorded batches, and compares screenshots. The second tab runs on its own https origin like the real viewer, so the site's files are requested cross-site the same way, and any stylesheet that fails to load there gets printed. Media is paused and animations are frozen on both sides first so timing doesn't count as a difference. Each site runs three times and the median is reported, since ads and live content make single runs noisy. It reports visual fidelity, snapshot time and size, mutation records vs emitted ops, and bandwidth per minute. Results go to `bench/results/`.
 
-The viewer loads fonts through a proxy that adds CORS headers (turn it off with `--no-proxy`), which does the same job as the extension's font proxy without needing a live connection.
+The viewer loads fonts and CORS images (like mask icons) through a proxy that adds CORS headers (turn it off with `--no-proxy`), which does the same job as the extension's proxy without needing a live connection.
 
 ## What doesn't work yet
 
