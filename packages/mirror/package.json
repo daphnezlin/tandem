@@ -11,6 +11,8 @@
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.3",
     "@types/node": "^26.6.11",
     "@vitest/browser-playwright": "^5.1.2",
     "fast-check": "^4.11.0",

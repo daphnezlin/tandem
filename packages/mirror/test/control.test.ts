@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { ChangeRecorder, Controller, Mirror, anchorFor } from "../src/index.ts";
+import { EditorView } from "@codemirror/view";
+import { ChangeRecorder, Controller, Mirror, anchorFor, caretOf, placeCaret, selectedRange } from "../src/index.ts";
 import { frame } from "./helpers.ts";
 
 async function setup(html: string) {
@@ -93,5 +94,64 @@ describe("controller", () => {
     const batch = recorder.flush();
     if (batch) mirror.applyBatch(batch);
     expect(viewer.querySelector("tandem-overlay")).toBeNull();
+  });
+
+  it("edits contenteditable text at the viewer's selection", async () => {
+    const { host, controller, idOn, viewer, mirror } = await setup(`<html><body><div id="e" contenteditable="true"><p id="a">hello world</p></div></body></html>`);
+    const text = mirror.idFor(viewer.querySelector("#a")!.firstChild!)!;
+    const edit = (inputType: string, start: number, end: number, data?: string) =>
+      controller.apply("guest", { kind: "edit", id: idOn("#e"), inputType, data, start: { id: text, offset: start }, end: { id: text, offset: end } });
+    expect(edit("insertText", 5, 5, ",")).toBe(true);
+    expect(host.getElementById("a")!.textContent).toBe("hello, world");
+    expect(edit("deleteContentBackward", 0, 1)).toBe(true);
+    expect(host.getElementById("a")!.textContent).toBe("ello, world");
+    expect(edit("insertText", 0, 4, "j")).toBe(true);
+    expect(host.getElementById("a")!.textContent).toBe("j, world");
+  });
+
+  it("refuses edits outside an editable area and unknown kinds of input", async () => {
+    const { controller, idOn, viewer, mirror } = await setup(`<html><body><p id="p">plain</p><div id="e" contenteditable="true">x</div></body></html>`);
+    const plain = mirror.idFor(viewer.querySelector("#p")!.firstChild!)!;
+    const inside = mirror.idFor(viewer.querySelector("#e")!.firstChild!)!;
+    const point = (id: number) => ({ id, offset: 0 });
+    expect(controller.apply("guest", { kind: "edit", id: idOn("#p"), inputType: "insertText", data: "a", start: point(plain), end: point(plain) })).toBe(false);
+    expect(controller.apply("guest", { kind: "edit", id: idOn("#e"), inputType: "insertText", data: "a", start: point(plain), end: point(plain) })).toBe(false);
+    expect(controller.apply("guest", { kind: "edit", id: idOn("#e"), inputType: "historyUndo", start: point(inside), end: point(inside) })).toBe(false);
+  });
+
+  it("types into a real CodeMirror editor and reports where the caret ended up", async () => {
+    const { host, recorder, viewer, mirror, controller } = await setup(`<html><body><div id="mount"></div></body></html>`);
+    const view = new EditorView({ doc: "one\ntwo", parent: host.getElementById("mount")!, root: host });
+    await new Promise((done) => setTimeout(done, 50));
+    const sync = () => {
+      const batch = recorder.flush();
+      if (batch) mirror.applyBatch(batch);
+    };
+    sync();
+    const lines = [...viewer.querySelectorAll(".cm-line")];
+    const content = mirror.idFor(viewer.querySelector(".cm-content")!)!;
+    const second = mirror.idFor(lines[1]!.firstChild!)!;
+    const edit = (inputType: string, offset: number, data?: string) =>
+      controller.apply("guest", { kind: "edit", id: content, inputType, data, start: { id: second, offset }, end: { id: second, offset } });
+    expect(edit("insertText", 0, "x")).toBe(true);
+    await new Promise((done) => setTimeout(done, 50));
+    expect(view.state.doc.toString()).toBe("one\nxtwo");
+    sync();
+    const caret = caretOf(selectedRange(view.contentDOM), (node) => recorder.registry.get(node))!;
+    expect(caret).not.toBeNull();
+    expect(placeCaret(viewer.getSelection(), caret, (id) => mirror.nodeOf(id))).toBe(true);
+    const selection = viewer.getSelection()!;
+    expect(selection.anchorNode!.textContent!.slice(0, selection.anchorOffset)).toBe("x");
+
+    const typed = mirror.idFor(viewer.querySelectorAll(".cm-line")[1]!.firstChild!)!;
+    controller.apply("guest", { kind: "edit", id: content, inputType: "insertParagraph", start: { id: typed, offset: 1 }, end: { id: typed, offset: 1 } });
+    await new Promise((done) => setTimeout(done, 50));
+    expect(view.state.doc.toString()).toBe("one\nx\ntwo");
+    sync();
+    const [, middle, last] = [...viewer.querySelectorAll(".cm-line")].map((line) => mirror.idFor(line.firstChild!)!);
+    controller.apply("guest", { kind: "edit", id: content, inputType: "deleteContentBackward", start: { id: middle!, offset: 1 }, end: { id: last!, offset: 0 } });
+    await new Promise((done) => setTimeout(done, 50));
+    expect(view.state.doc.toString()).toBe("one\nxtwo");
+    view.destroy();
   });
 });

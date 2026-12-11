@@ -2,8 +2,12 @@ import {
   Mirror,
   anchorFor,
   applyScrollPosition,
+  editableRoot,
   elementOf,
+  placeCaret,
   pointFor,
+  pointOf,
+  selectedRange,
   type Anchor,
   type ControlAction,
   type ScrollPosition,
@@ -326,6 +330,55 @@ doc.addEventListener(
   true,
 );
 
+type Edit = {
+  root: HTMLElement;
+  idIn: (node: Node) => number | undefined;
+  fire: (action: ControlAction) => void;
+  inputType: string;
+  data?: string;
+  range?: AbstractRange;
+};
+
+const deepActive = (doc: Document): Element | undefined => {
+  let active = doc.activeElement;
+  while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+  return active ?? undefined;
+};
+
+const edits: Edit[] = [];
+let editing: ReturnType<typeof setTimeout> | undefined;
+
+const queueEdit = (edit: Edit) => {
+  const last = edits.at(-1);
+  if (last && last.root === edit.root && last.inputType === "insertText" && edit.inputType === "insertText" && edit.data) {
+    last.data = (last.data ?? "") + edit.data;
+  } else edits.push(edit);
+  if (editing === undefined) sendEdit();
+};
+
+const sendEdit = () => {
+  editing = undefined;
+  const edit = edits.shift();
+  if (!edit) return;
+  const given = edit.range && edit.root.contains(edit.range.startContainer) ? edit.range : undefined;
+  const range = given ?? selectedRange(edit.root);
+  const id = edit.idIn(edit.root);
+  const start = range && pointOf(range.startContainer, range.startOffset, edit.idIn);
+  const end = range && pointOf(range.endContainer, range.endOffset, edit.idIn);
+  if (id === undefined || !start || !end) {
+    sendEdit();
+    return;
+  }
+  edit.fire({ kind: "edit", id, inputType: edit.inputType, data: edit.data, start, end });
+  editing = setTimeout(sendEdit, 2000);
+};
+
+const editDone = () => {
+  clearTimeout(editing);
+  editing = undefined;
+  sendEdit();
+};
+
 const CONTROL_KEYS = ["Enter", "Escape", "Tab", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"];
 
 const captureInput = (target: Document, idIn: (node: Node) => number | undefined, frameId?: number) => {
@@ -372,8 +425,10 @@ const captureInput = (target: Document, idIn: (node: Node) => number | undefined
         if (event.key.length === 1 || event.key === "Backspace" || event.key === "Delete") event.preventDefault();
         return;
       }
-      const id = idIn(event.composedPath()[0] as Node);
+      const node = event.composedPath()[0] as Node;
+      const id = idIn(node);
       if (id === undefined || !CONTROL_KEYS.includes(event.key)) return;
+      if (event.key === "Enter" && editableRoot(node)) return;
       if (event.key === "Enter") event.preventDefault();
       fire({ kind: "key", id, key: event.key });
     },
@@ -382,7 +437,16 @@ const captureInput = (target: Document, idIn: (node: Node) => number | undefined
   target.addEventListener(
     "beforeinput",
     (event) => {
-      if (!control) event.preventDefault();
+      if (!control) {
+        event.preventDefault();
+        return;
+      }
+      const input = event as InputEvent;
+      const root = editableRoot(input.composedPath()[0] as Node);
+      if (!root) return;
+      event.preventDefault();
+      const data = input.data ?? input.dataTransfer?.getData("text/plain") ?? undefined;
+      queueEdit({ root, idIn, fire, inputType: input.inputType, data, range: input.getTargetRanges()[0] });
     },
     true,
   );
@@ -577,6 +641,16 @@ const onMessage = (message: HostMessage) => {
     followSoon();
   } else if (message.type === "asset") {
     answerAsset(message);
+  } else if (message.type === "caret") {
+    const target = mirrorOf(message.frame ?? 0);
+    const node = message.caret ? target?.nodeOf(message.caret.anchor.id) : undefined;
+    const root = editableRoot(node);
+    const owner = node?.ownerDocument;
+    if (target && owner && root && editableRoot(deepActive(owner)) === root) {
+      placeCaret(owner.getSelection(), message.caret!, (id) => target.nodeOf(id));
+    }
+    for (const edit of edits) edit.range = undefined;
+    editDone();
   } else if (message.type === "box-scroll") {
     hostBoxes.set(message.id, { top: message.top, left: message.left });
     if (following) followBox(message.id);

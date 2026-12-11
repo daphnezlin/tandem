@@ -1,4 +1,4 @@
-import { ChangeRecorder, Controller, anchorFor, scrollPosition, splitSnapshot, type Anchor } from "@tandem/mirror";
+import { ChangeRecorder, Controller, anchorFor, caretOf, scrollPosition, selectedRange, splitSnapshot, type Anchor, type ControlAction } from "@tandem/mirror";
 import { now } from "@tandem/wire";
 import type { RecorderMessage, ToRecorder } from "../src/messages.ts";
 import { declaredFonts, fetchBytes, toBase64 } from "../src/assets.ts";
@@ -13,9 +13,24 @@ type FrameMessage = { tandem?: string; id?: unknown; token?: unknown };
 export default defineUnlistedScript(() => {
   const flags = globalThis as unknown as Record<symbol, boolean>;
   if (flags[RUNNING]) return;
-  const top = window === window.top;
-  if (!top && (innerWidth < MIN_FRAME || innerHeight < MIN_FRAME)) return;
   flags[RUNNING] = true;
+  const top = window === window.top;
+  const small = () => document.visibilityState === "visible" && (innerWidth < MIN_FRAME || innerHeight < MIN_FRAME);
+  if (top || !small()) {
+    record(flags, top);
+    return;
+  }
+  const grow = () => {
+    if (small()) return;
+    removeEventListener("resize", grow);
+    document.removeEventListener("visibilitychange", grow);
+    record(flags, top);
+  };
+  addEventListener("resize", grow);
+  document.addEventListener("visibilitychange", grow);
+});
+
+function record(flags: Record<symbol, boolean>, top: boolean) {
   const token = crypto.randomUUID();
   let linked = false;
 
@@ -39,6 +54,28 @@ export default defineUnlistedScript(() => {
   };
 
   const send = (message: RecorderMessage) => port.postMessage(message);
+
+  const tick = () =>
+    new Promise<void>((done) => {
+      const channel = new MessageChannel();
+      channel.port1.onmessage = () => done();
+      channel.port2.postMessage(null);
+    });
+
+  const control = async (peer: string, action: ControlAction) => {
+    const applied = controller?.apply(peer, action) ?? false;
+    if (action.kind !== "edit") return;
+    if (applied) {
+      await tick();
+      await tick();
+    }
+    if (!recorder) return;
+    recorder.flush();
+    const registry = recorder.registry;
+    const root = registry.node(action.id);
+    const caret = applied && root ? caretOf(selectedRange(root), (node) => registry.get(node)) : null;
+    send({ type: "caret", peer, caret });
+  };
 
   const fetchAsset = async (id: number, url: string) => {
     if (!wasLoaded(url)) {
@@ -209,10 +246,15 @@ export default defineUnlistedScript(() => {
   };
 
   const connect = () => {
-    port = browser.runtime.connect({ name: "host" });
+    try {
+      port = browser.runtime.connect({ name: "host" });
+    } catch {
+      end();
+      return;
+    }
     port.onMessage.addListener((message: ToRecorder) => {
       if (message.type === "resync") begin();
-      else if (message.type === "control") controller?.apply(message.peer, message.action);
+      else if (message.type === "control") void control(message.peer, message.action);
       else if (message.type === "leave") controller?.leave(message.peer);
       else if (message.type === "cursors") overlay.render(message.cursors);
       else if (message.type === "tap") overlay.tap(message.cursor);
@@ -249,4 +291,4 @@ export default defineUnlistedScript(() => {
   });
 
   connect();
-});
+}

@@ -103,6 +103,10 @@ class Session {
       this.pageFetches.delete(message.id);
       return;
     }
+    if (message.type === "caret") {
+      this.sendTo(message.peer, { type: "caret", caret: message.caret });
+      return;
+    }
     if (message.type === "box-scroll") {
       const box: HostMessage = { type: "box-scroll", id: message.id, top: message.top, left: message.left };
       this.boxes.set(message.id, box);
@@ -151,6 +155,8 @@ class Session {
     } else if (message.type === "asset-data") {
       this.pageFetches.get(message.id)?.(message);
       this.pageFetches.delete(message.id);
+    } else if (message.type === "caret") {
+      if (child.link) this.sendTo(message.peer, { type: "caret", caret: message.caret, frame });
     } else if (message.type === "snapshot") {
       child.snapshot = { type: "snapshot", snapshot: message.snapshot, since: message.since, frame };
       child.opening = [encode(child.snapshot), encode({ type: "fills", fills: message.fills, frame } satisfies HostMessage)];
@@ -472,6 +478,15 @@ class Session {
 
   private broadcast(message: HostMessage) {
     this.broadcastEncoded([encode(message)]);
+  }
+
+  private sendTo(peer: string, message: HostMessage) {
+    const encoded = encode(message);
+    this.queue = this.queue.then(async () => {
+      const frames = await encoded;
+      const viewer = this.viewers.get(peer);
+      if (viewer?.ready) this.write(viewer, frames);
+    });
   }
 
   private broadcastEncoded(messages: Promise<Uint8Array[]>[]) {

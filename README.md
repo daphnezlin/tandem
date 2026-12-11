@@ -112,6 +112,8 @@ Fetching from the host means it also works for fonts behind a login or on a comp
 
 Viewers send what they did as a mirror node id plus where inside that element they were, not screen coordinates, so a click lands on the same element even if the layouts differ slightly. The host replays it with the full event sequence (pointerdown, mousedown, focus, pointerup, mouseup, click), so default actions like following links and toggling checkboxes still happen. Typing goes through the native value setter and an input event, which is what React and friends listen for, and Enter submits the form. The field a viewer is typing in ignores echoes from the host so their caret doesn't jump.
 
+Rich text editors (CodeMirror, ProseMirror and anything else built on `contenteditable`) work differently, since they ignore value setters and watch the DOM instead. The viewer cancels its own `beforeinput` so its copy never drifts from the host, and sends the edit as a node id plus offset range and an input type. The host puts its selection there and runs the same edit through `execCommand`, which the editor handles like real typing. Then it reports where its caret ended up so the viewer can put theirs in the same place. Only one edit is in flight at a time and keystrokes typed meanwhile get merged, so fast typing over a slow connection still lands in order. A test drives a real CodeMirror editor this way.
+
 Control is off by default and the host enforces it, so a viewer can't just send control messages anyway. Password fields can't be typed into remotely.
 
 Cursors are anchored the same way. On the host page they're drawn in a `<tandem-overlay>` element that the recorder skips, so they never get mirrored back. Phones don't have a pointer between taps, so touch viewers get a fading ring per tap instead of a cursor.
@@ -125,7 +127,7 @@ pnpm test
 ```
 
 - **Engine tests** run in real Chromium with Vitest browser mode. The property test generates random batches of DOM mutations (inserts, removals, moves between parents, attribute and text changes, script nodes, shadow roots attached mid-batch) and checks the mirror matches the host exactly after every flush. Every bug it found is kept as a fixed case in `test/regressions.test.ts`.
-- **End to end tests** build the extension, start the real Worker with Wrangler, load the extension into Chromium, share local pages and watch them over WebRTC from separate browsers. They cover following the host's window size, iframes (another origin, two levels deep, live changes, clicks, navigation, skipping tracking pixels), the font proxy and its safety check, following scroll inside boxes, DOM changes, injected CSS, shadow roots, form input, navigation, the back button, late joiners, stopping, follow mode, names surviving a reload, shared control (clicks, typing, Enter, hover menus, the password rule, turning control off), cursors and taps, isolation, latency, falling back to the relay when WebRTC is blocked, and switching from relay to direct when it's slow. One test runs the viewer in WebKit, Safari's engine.
+- **End to end tests** build the extension, start the real Worker with Wrangler, load the extension into Chromium, share local pages and watch them over WebRTC from separate browsers. They cover following the host's window size, iframes (another origin, two levels deep, live changes, clicks, navigation, skipping tracking pixels), the font proxy and its safety check, following scroll inside boxes, DOM changes, injected CSS, shadow roots, form input, navigation, the back button, late joiners, stopping, follow mode, names surviving a reload, shared control (clicks, typing, Enter, hover menus, the password rule, turning control off, fast typing into `contenteditable`), cursors and taps, isolation, latency, falling back to the relay when WebRTC is blocked, and switching from relay to direct when it's slow. One test runs the viewer in WebKit, Safari's engine.
 
 ## Benchmark
 
@@ -146,6 +148,7 @@ The viewer loads fonts through a proxy that adds CORS headers (turn it off with 
 - Fonts added with JavaScript (the `FontFace` API) instead of CSS aren't mirrored.
 - Images that refuse to load on other sites (rare) still show up broken, since the proxy only handles fonts so far.
 - Sites that only accept real user input ignore remote clicks.
+- Typing with an input method (Chinese, Japanese, Korean) into rich text editors, and undo in them, isn't sent yet. Editors drawn on a canvas, like Google Docs, can't be typed into.
 - `chrome://` pages and the Chrome Web Store can't be shared.
 
 ## Layout

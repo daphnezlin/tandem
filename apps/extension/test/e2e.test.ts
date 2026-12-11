@@ -24,8 +24,16 @@ const pages: Record<string, string> = {
   "/framed": `<!doctype html><html><body><h1>outer</h1><iframe id="f" width="500" height="300"></iframe><iframe id="pixel" width="1" height="1" src="/pixel"></iframe></body></html>`,
   "/inner": `<!doctype html><html><body><h2 id="inner">inside</h2><button id="b">add</button> <span id="n">0</span><iframe id="deep" width="300" height="120" src="/deep"></iframe>
     <script>document.getElementById("b").addEventListener("click", () => { const n = document.getElementById("n"); n.textContent = String(Number(n.textContent) + 1); });</script></body></html>`,
+  "/notes": `<!doctype html><html><body><div id="notes" contenteditable="true" style="width:400px;min-height:100px"><p id="first">start</p></div><div id="widget"></div>
+    <script>document.getElementById("widget").attachShadow({ mode: "open" }).innerHTML = '<div id="inner" contenteditable="true" style="width:400px;min-height:60px">deep</div>';</script></body></html>`,
   "/shadowed": `<!doctype html><html><body><h1>outer</h1><div id="widget"></div>
     <script>const root = document.getElementById("widget").attachShadow({ mode: "open" }); root.innerHTML = '<div id="side" style="height:100px;overflow:auto">' + "<p>row</p>".repeat(40) + '</div><iframe id="out" width="400" height="200"></iframe>';</script></body></html>`,
+  "/runner": `<!doctype html><html><body><script>
+    addEventListener("message", (event) => { if (event.data === "reload") location.reload(); });
+    const n = Number(localStorage.getItem("runs") ?? 0) + 1;
+    localStorage.setItem("runs", String(n));
+    setTimeout(() => { document.body.innerHTML = '<p id="out">run ' + n + '</p>'; }, 30);
+  </script></body></html>`,
   "/deep": `<!doctype html><html><body><p id="deepest">two levels down</p></body></html>`,
   "/inner2": `<!doctype html><html><body><h2 id="inner">navigated</h2></body></html>`,
   "/pixel": `<!doctype html><html><body><p id="tracker">pixel</p></body></html>`,
@@ -222,6 +230,39 @@ describe("shared control", () => {
     await viewer.mirror.locator("#add").click();
     await new Promise((done) => setTimeout(done, 300));
     expect(await host.locator("#count").textContent()).toBe("2");
+    await friend.close();
+  });
+
+  it("types into contenteditable areas in order, even when typing fast", async () => {
+    const host = await open("/notes");
+    const link = await share(host);
+    await allowControl(host, true);
+    const friend = await chromium.launch({ executablePath: process.env.CHROME_PATH });
+    const viewer = await watch(link, await friend.newContext());
+    await expect.poll(() => viewer.page.locator("#mode").textContent(), { timeout: 15_000 }).toBe("You can click and type");
+    const notes = viewer.mirror.locator("#notes");
+    await viewer.mirror.locator("#first").click();
+    await notes.press("End");
+    await notes.pressSequentially(" and then some more words");
+    await expect.poll(() => host.locator("#first").textContent()).toBe("start and then some more words");
+    await notes.press("Enter");
+    await notes.pressSequentially("next");
+    await notes.press("Backspace");
+    await expect.poll(() => host.locator("#notes").evaluate((el) => (el as HTMLElement).innerText.trim().replace(/\n+/g, "\n"))).toBe("start and then some more words\nnex");
+    await expect.poll(() => notes.evaluate((el) => (el as HTMLElement).innerText.trim().replace(/\n+/g, "\n"))).toBe("start and then some more words\nnex");
+
+    const inner = viewer.mirror.locator("#inner");
+    await inner.click();
+    await inner.press("End");
+    await inner.pressSequentially(" in a shadow root");
+    await expect.poll(() => host.locator("#inner").textContent()).toBe("deep in a shadow root");
+    await expect.poll(() => inner.textContent()).toBe("deep in a shadow root");
+
+    await allowControl(host, false);
+    await expect.poll(() => viewer.page.locator("#mode").textContent()).toBe("View only");
+    await notes.pressSequentially("zz");
+    await new Promise((done) => setTimeout(done, 300));
+    expect(await notes.evaluate((el) => (el as HTMLElement).innerText.trim().replace(/\n+/g, "\n"))).toBe("start and then some more words\nnex");
     await friend.close();
   });
 
@@ -429,6 +470,56 @@ describe("iframes", () => {
 
     await host.evaluate((url) => ((document.getElementById("f") as HTMLIFrameElement).src = url), `${crossOrigin}/inner2`);
     await expect.poll(() => inner.locator("#inner").textContent(), { timeout: 15_000 }).toBe("navigated");
+    await friend.close();
+  });
+
+  it("keeps showing a frame that reloads itself, like a code playground's output", async () => {
+    const host = await open("/shadowed");
+    const crossOrigin = origin.replace("127.0.0.1", "localhost");
+    const out = () => host.locator("#out").contentFrame();
+    await host.evaluate((url) => {
+      const frame = document.getElementById("widget")!.shadowRoot!.getElementById("out") as HTMLIFrameElement;
+      frame.src = url;
+      return new Promise((done) => frame.addEventListener("load", done, { once: true }));
+    }, `${crossOrigin}/runner`);
+    await expect.poll(() => out().locator("#out").textContent()).toContain("run");
+    const first = await out().locator("#out").textContent();
+    const link = await share(host);
+    const friend = await chromium.launch({ executablePath: process.env.CHROME_PATH });
+    const viewer = await watch(link, await friend.newContext());
+    const mirrored = () => viewer.mirror.frameLocator("#out").locator("#out").textContent();
+    await expect.poll(mirrored, { timeout: 15_000 }).toBe(first);
+    for (let i = 0; i < 3; i++) {
+      const before = await out().locator("#out").textContent();
+      await host.locator("#out").evaluate((el) => (el as HTMLIFrameElement).contentWindow!.postMessage("reload", "*"));
+      await expect.poll(() => out().locator("#out").textContent().catch(() => before)).not.toBe(before);
+      const now = await out().locator("#out").textContent();
+      await expect.poll(mirrored, { timeout: 15_000 }).toBe(now);
+    }
+    await friend.close();
+  });
+
+  it("picks up a frame that replaces the old one and stays hidden until it loads", async () => {
+    const host = await open("/framed");
+    const crossOrigin = origin.replace("127.0.0.1", "localhost");
+    const link = await share(host);
+    const friend = await chromium.launch({ executablePath: process.env.CHROME_PATH });
+    const viewer = await watch(link, await friend.newContext());
+    await expect.poll(() => viewer.mirror.locator("h1").textContent(), { timeout: 15_000 }).toBe("outer");
+    await host.evaluate((url) => {
+      const fresh = document.createElement("iframe");
+      fresh.id = "swapped";
+      fresh.width = "500";
+      fresh.height = "300";
+      fresh.style.display = "none";
+      fresh.src = url;
+      fresh.addEventListener("load", () => setTimeout(() => {
+        document.getElementById("f")!.remove();
+        fresh.style.display = "";
+      }, 300), { once: true });
+      document.body.prepend(fresh);
+    }, `${crossOrigin}/inner`);
+    await expect.poll(() => viewer.mirror.frameLocator("#swapped").locator("#inner").textContent(), { timeout: 15_000 }).toBe("inside");
     await friend.close();
   });
 

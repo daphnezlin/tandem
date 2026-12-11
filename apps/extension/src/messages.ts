@@ -1,4 +1,4 @@
-import type { Anchor, Batch, ControlAction, Fill, ScrollPosition, Snapshot } from "@tandem/mirror";
+import type { Anchor, Batch, Caret, ControlAction, Fill, ScrollPosition, Snapshot } from "@tandem/mirror";
 import type { Cursor } from "@tandem/wire";
 
 export type RecorderMessage =
@@ -11,7 +11,8 @@ export type RecorderMessage =
   | { type: "asset-data"; id: number; ok: false; reason: string; loaded: boolean }
   | { type: "box-scroll"; id: number; top: number; left: number }
   | { type: "token"; token: string }
-  | { type: "link"; parentToken: string; node: number };
+  | { type: "link"; parentToken: string; node: number }
+  | { type: "caret"; peer: string; caret: Caret | null };
 
 export type ToRecorder =
   | { type: "resync" }
