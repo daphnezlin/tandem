@@ -26,6 +26,7 @@ export type ToRecorder =
   | { type: "canvas-key"; ids?: number[] }
   | { type: "canvas-stop" }
   | { type: "canvas-tick" }
+  | { type: "canvas-quality"; high: boolean }
   | { type: "canvas-visible"; show: number[]; hide: number[] };
 
 export type Share = { tabId: number; room: string; token: string; link: string; control: boolean };

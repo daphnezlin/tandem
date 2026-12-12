@@ -605,6 +605,32 @@ describe("canvas", () => {
       return `${Math.round(r! / 51)}${Math.round(g! / 51)}${Math.round(b! / 51)}${Math.round(a! / 51)}`;
     });
 
+  it("sends lighter video to a viewer on the relay and full quality once everyone is direct", async () => {
+    const host = await open("/busy");
+    const link = await share(host);
+    const friend = await chromium.launch({ executablePath: process.env.CHROME_PATH });
+    const blocked = await friend.newContext();
+    await blocked.addInitScript(() => {
+      const Original = RTCPeerConnection;
+      window.RTCPeerConnection = class extends Original {
+        constructor(config?: RTCConfiguration) {
+          super({ ...config, iceServers: [], iceTransportPolicy: "relay" });
+        }
+      };
+    });
+    const quality = () => host.evaluate(() => (window as unknown as { __tandemCanvas?: { quality: string; size: string } }).__tandemCanvas);
+    const relayed = await watch(link, blocked);
+    await expect.poll(() => relayed.page.locator("#status").textContent(), { timeout: 20_000 }).toBe("Live, relayed");
+    await expect.poll(async () => (await quality())?.quality, { timeout: 10_000 }).toBe("low");
+    await expect.poll(() => relayed.page.evaluate(() => (window as unknown as { tandem: { video: { decoded: number } } }).tandem.video.decoded), { timeout: 15_000 }).toBeGreaterThan(10);
+    await relayed.page.close();
+    await expect.poll(async () => (await quality())?.quality, { timeout: 15_000 }).toBe("high");
+    const direct = await watch(link, await friend.newContext());
+    await expect.poll(() => direct.page.evaluate(() => (window as unknown as { tandem: { video: { decoded: number } } }).tandem.video.decoded), { timeout: 15_000 }).toBeGreaterThan(10);
+    expect((await quality())?.quality).toBe("high");
+    await friend.close();
+  });
+
   it("streams a video the viewer can't load itself, inside a shadow root and a frame from another site", async () => {
     const host = await open("/embed");
     const crossOrigin = origin.replace("127.0.0.1", "localhost");
@@ -693,6 +719,8 @@ describe("canvas", () => {
     await new Promise((done) => setTimeout(done, 2000));
     const fps = (await shown() - start) / 2 / 4;
     const frames = await viewer.page.evaluate(() => (window as unknown as { tandem: { videoMessages: number } }).tandem.videoMessages);
+    const encoder = await host.evaluate(() => (window as unknown as { __tandemCanvas: { codec: string; size: string } }).__tandemCanvas);
+    console.log(`encoder ${encoder.codec} at ${encoder.size}`);
     console.log(`with 4 videos streaming: latency p50 ${p50.toFixed(1)} ms, p95 ${sorted[Math.floor(sorted.length * 0.95)]!.toFixed(1)} ms, ${frames} video messages, ${fps.toFixed(1)} fps per video`);
     expect(p50).toBeLessThan(100);
     expect(fps).toBeGreaterThan(10);

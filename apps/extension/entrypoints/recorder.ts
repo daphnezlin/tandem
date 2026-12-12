@@ -55,7 +55,7 @@ function record(flags: Record<symbol, boolean>, top: boolean) {
 
   const send = (message: RecorderMessage) => port.postMessage(message);
 
-  const canvases = (command: "start" | "stop" | "key" | "tick") => document.dispatchEvent(new CustomEvent(CANVAS_CONTROL, { detail: command }));
+  const canvases = (command: "start" | "stop" | "key" | "tick" | "high" | "low") => document.dispatchEvent(new CustomEvent(CANVAS_CONTROL, { detail: command }));
 
   const onCanvas = (event: Event) => {
     const raw = (event as CustomEvent).detail;
@@ -278,6 +278,7 @@ function record(flags: Record<symbol, boolean>, top: boolean) {
         canvases("key");
       } else if (message.type === "canvas-stop") canvases("stop");
       else if (message.type === "canvas-tick") canvases("tick");
+      else if (message.type === "canvas-quality") canvases(message.high ? "high" : "low");
       else if (message.type === "canvas-visible") {
         for (const [ids, detail] of [[message.show, "show"], [message.hide, "hide"]] as const) {
           for (const id of ids) {

@@ -31,7 +31,7 @@ type Capture = {
 
 const DRAW_2D = ["fill", "fillRect", "fillText", "stroke", "strokeRect", "strokeText", "drawImage", "putImageData", "clearRect", "reset"];
 const DRAW_GL = ["drawArrays", "drawElements", "clear", "drawArraysInstanced", "drawElementsInstanced", "drawRangeElements"];
-const CODECS = ["avc1.42E028", "vp8", "vp09.00.10.08"];
+const CODECS = ["avc1.640028", "avc1.42E028", "vp8", "vp09.00.10.08"];
 const MIN_SIDE = 32;
 const supported = new Map<string, Promise<string | null>>();
 
@@ -87,9 +87,10 @@ export class CanvasCapture {
   private rescan: ReturnType<typeof setInterval> | null = null;
   private filtered = false;
   private wanted = new WeakSet<Source>();
-  readonly stats = { sources: 0, videos: 0, encoded: 0, blocked: 0, codec: "", lastError: "" };
+  readonly stats = { sources: 0, videos: 0, encoded: 0, blocked: 0, codec: "", lastError: "", quality: "high", size: "" };
   private fps: number;
   private maxSide: number;
+  private high = true;
   private keyEvery: number;
 
   constructor(
@@ -98,7 +99,7 @@ export class CanvasCapture {
     options: CaptureOptions = {},
   ) {
     this.fps = options.fps ?? 15;
-    this.maxSide = options.maxSide ?? 1280;
+    this.maxSide = options.maxSide ?? 1920;
     this.keyEvery = options.keyEvery ?? 3000;
     this.filtered = options.onlyShown ?? false;
   }
@@ -181,6 +182,17 @@ export class CanvasCapture {
     this.ticking = null;
     for (const capture of this.captures.values()) this.close(capture);
     this.captures.clear();
+  }
+
+  setQuality(high: boolean): void {
+    if (high === this.high) return;
+    this.high = high;
+    this.stats.quality = high ? "high" : "low";
+    for (const capture of this.captures.values()) {
+      capture.encodedWidth = 0;
+      capture.needKey = true;
+    }
+    this.schedule();
   }
 
   pulse(): void {
@@ -287,7 +299,11 @@ export class CanvasCapture {
     if (!el.isConnected || sourceWidth < MIN_SIDE || sourceHeight < MIN_SIDE) return;
     const capture = this.capture(el);
     if (capture.blocked) return;
-    const scale = Math.min(1, this.maxSide / Math.max(sourceWidth, sourceHeight));
+    const longest = Math.max(sourceWidth, sourceHeight);
+    const box = el.getBoundingClientRect();
+    const shown = Math.max(box.width, box.height) * (this.win.devicePixelRatio || 1);
+    const cap = this.high ? this.maxSide : Math.min(this.maxSide, 960);
+    const scale = Math.min(1, cap / longest, shown > 0 ? Math.max(shown, MIN_SIDE * 4) / longest : 1);
     const width = Math.max(2, Math.floor((sourceWidth * scale) / 2) * 2);
     const height = Math.max(2, Math.floor((sourceHeight * scale) / 2) * 2);
     if (!capture.scratch || capture.width !== width || capture.height !== height) {
@@ -397,7 +413,9 @@ export class CanvasCapture {
     capture.configuring = true;
     this.close(capture);
     const { width, height } = capture;
-    const bitrate = Math.round(Math.min(1_200_000, Math.max(200_000, width * height * this.fps * 0.05)));
+    const bitrate = this.high
+      ? Math.round(Math.min(4_000_000, Math.max(500_000, width * height * this.fps * 0.1)))
+      : Math.round(Math.min(800_000, Math.max(150_000, width * height * this.fps * 0.05)));
     void pickCodec(width, height, bitrate, this.fps).then((codec) => {
       capture.configuring = false;
       if (codec) this.stats.codec = codec;
@@ -427,6 +445,7 @@ export class CanvasCapture {
       capture.codec = codec;
       capture.encodedWidth = width;
       capture.encodedHeight = height;
+      this.stats.size = `${width}x${height}`;
       capture.needKey = true;
       capture.lastKey = performance.now() - Math.random() * this.keyEvery;
       this.schedule();
@@ -472,6 +491,7 @@ export function installDispatchingCanvas(win: Win, options?: CaptureOptions): vo
     else if (command === "stop") capture.stop();
     else if (command === "key") capture.requestKey();
     else if (command === "tick") capture.pulse();
+    else if (command === "high" || command === "low") capture.setQuality(command === "high");
   });
   win.document.addEventListener(
     CANVAS_SHOW,

@@ -26,6 +26,7 @@ type Asset = { ok: true; mime: string; data: string } | { ok: false; reason: str
 const COLORS = ["#e5484d", "#3e63dd", "#30a46c", "#f76b15", "#8e4ec6", "#12a594", "#d6409f", "#ffb224"];
 
 type Link = {
+  relayed: boolean;
   open(): boolean;
   send(frame: Uint8Array): void;
   buffered(): number;
@@ -134,6 +135,7 @@ class Session {
       this.resyncing = false;
       this.broadcastEncoded(this.opening);
       this.forgetShown(0);
+      if (!this.highQuality) this.toRecorder({ type: "canvas-quality", high: false });
       if (this.viewers.size) this.askForKeyframes();
       return;
     } else {
@@ -175,6 +177,7 @@ class Session {
       child.resyncing = false;
       if (child.link) this.broadcastEncoded(child.opening);
       this.forgetShown(frame);
+      if (!this.highQuality) child.port.postMessage({ type: "canvas-quality", high: false } satisfies ToRecorder);
       if (this.viewers.size) child.port.postMessage({ type: "canvas-key" } satisfies ToRecorder);
     } else if (message.type === "batch") {
       if (!child.snapshot) return;
@@ -371,6 +374,7 @@ class Session {
     channel.binaryType = "arraybuffer";
     channel.bufferedAmountLowThreshold = LOW_WATER;
     const direct: Link = {
+      relayed: false,
       open: () => channel.readyState === "open",
       send: (frame) => channel.send(frame as Uint8Array<ArrayBuffer>),
       buffered: () => channel.bufferedAmount,
@@ -403,6 +407,7 @@ class Session {
   private relay(peer: string) {
     const prefix = new TextEncoder().encode(peer.padEnd(PEER_ID_LENGTH));
     const link: Link = {
+      relayed: true,
       open: () => this.socket?.readyState === WebSocket.OPEN,
       send: (frame) => {
         const addressed = new Uint8Array(PEER_ID_LENGTH + frame.length);
@@ -438,6 +443,7 @@ class Session {
     if (!viewer) return;
     this.viewers.delete(peer);
     this.updateVisible();
+    this.updateQuality();
     if (this.viewers.size === 0) {
       const stop: ToRecorder = { type: "canvas-stop" };
       this.toRecorder(stop);
@@ -549,6 +555,7 @@ class Session {
     this.queue = this.queue.then(async () => {
       for (const frames of encoded) this.write(viewer, await frames);
       if (!viewer.behind) viewer.ready = true;
+      this.updateQuality();
       this.askForKeyframes();
     });
   }
@@ -613,6 +620,16 @@ class Session {
   }
 
   private ticker: ReturnType<typeof setInterval> | null = null;
+  private highQuality = true;
+
+  private updateQuality(force = false) {
+    const high = ![...this.viewers.values()].some((viewer) => viewer.ready && viewer.link.relayed);
+    if (high === this.highQuality && !force) return;
+    this.highQuality = high;
+    const message: ToRecorder = { type: "canvas-quality", high };
+    this.toRecorder(message);
+    for (const child of this.children.values()) child.port.postMessage(message);
+  }
 
   private tickVideo() {
     const frames = new Set<number>();
