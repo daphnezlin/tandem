@@ -40,6 +40,16 @@ const pages: Record<string, string> = {
       const clip = document.getElementById("clip"); clip.srcObject = source.captureStream(30); clip.play();
     </script></body></html>`,
   "/embed": `<!doctype html><html><body><h1>embed</h1><vimeo-like id="host"></vimeo-like></body></html>`,
+  "/busy": `<!doctype html><html><body style="margin:0"><div id="videos"></div><ul id="list"><li>start</li></ul>
+    <script>
+      for (let v = 0; v < 4; v++) {
+        const source = document.createElement("canvas"); source.width = 640; source.height = 360;
+        const paint = source.getContext("2d");
+        const loop = () => { for (let i = 0; i < 60; i++) { paint.fillStyle = "hsl(" + Math.random() * 360 + ",80%,50%)"; paint.fillRect(Math.random() * 640, Math.random() * 360, 80, 80); } requestAnimationFrame(loop); }; loop();
+        const video = document.createElement("video"); video.muted = true; video.style.width = "320px"; video.style.height = "180px";
+        video.srcObject = source.captureStream(30); document.getElementById("videos").append(video); video.play();
+      }
+    </script></body></html>`,
   "/notes": `<!doctype html><html><body><div id="notes" contenteditable="true" style="width:400px;min-height:100px"><p id="first">start</p></div><div id="widget"></div>
     <script>document.getElementById("widget").attachShadow({ mode: "open" }).innerHTML = '<div id="inner" contenteditable="true" style="width:400px;min-height:60px">deep</div>';</script></body></html>`,
   "/shadowed": `<!doctype html><html><body><h1>outer</h1><div id="widget"></div>
@@ -629,18 +639,83 @@ describe("canvas", () => {
     await friend.close();
   });
 
-  it("streams 2D and WebGL canvases as video, including ones below the host's screen and for late joiners", async () => {
+  it("loads a lazy frame on the host once a viewer scrolls to it, without the host scrolling", async () => {
+    const host = await open("/embed");
+    const crossOrigin = origin.replace("127.0.0.1", "localhost");
+    await host.evaluate((url) => {
+      const spacer = document.createElement("div");
+      spacer.style.height = "8000px";
+      const frame = document.createElement("iframe");
+      frame.id = "later";
+      frame.loading = "lazy";
+      frame.width = "400";
+      frame.height = "200";
+      frame.src = url;
+      document.body.append(spacer, frame);
+    }, `${crossOrigin}/inner`);
+    await new Promise((done) => setTimeout(done, 500));
+    const loaded = () => host.frames().some((frame) => frame.url().endsWith("/inner"));
+    expect(loaded()).toBe(false);
+    const link = await share(host);
+    const friend = await chromium.launch({ executablePath: process.env.CHROME_PATH });
+    const viewer = await watch(link, await friend.newContext());
+    await expect.poll(() => viewer.mirror.locator("#later").count(), { timeout: 15_000 }).toBe(1);
+    await viewer.mirror.locator("#later").evaluate((el) => el.scrollIntoView());
+    await expect.poll(() => viewer.mirror.frameLocator("#later").locator("#inner").textContent(), { timeout: 15_000 }).toBe("inside");
+    expect(loaded()).toBe(true);
+    expect(await host.evaluate(() => scrollY)).toBe(0);
+    await friend.close();
+  });
+
+  it("keeps DOM changes fast while several busy videos stream", async () => {
+    const host = await open("/busy");
+    const link = await share(host);
+    const friend = await chromium.launch({ executablePath: process.env.CHROME_PATH });
+    const viewer = await watch(link, await friend.newContext());
+    await expect.poll(() => viewer.mirror.locator("video").count(), { timeout: 15_000 }).toBe(4);
+    await expect.poll(() => viewer.page.evaluate(() => (window as unknown as { tandem: { videoMessages: number } }).tandem.videoMessages), { timeout: 15_000 }).toBeGreaterThan(40);
+    await host.bringToFront();
+    const before = await viewer.page.evaluate(() => (window as unknown as { tandem: { latencies: number[] } }).tandem.latencies.length);
+    for (let i = 0; i < 40; i++) {
+      await host.evaluate((n) => {
+        const li = document.createElement("li");
+        li.textContent = `tick ${n}`;
+        document.getElementById("list")!.append(li);
+      }, i);
+      await new Promise((done) => setTimeout(done, 50));
+    }
+    await expect.poll(() => viewer.mirror.locator("#list li").count()).toBe(41);
+    const latencies = (await viewer.page.evaluate(() => (window as unknown as { tandem: { latencies: number[] } }).tandem.latencies)).slice(before);
+    const sorted = [...latencies].sort((a, b) => a - b);
+    const p50 = sorted[Math.floor(sorted.length / 2)]!;
+    const shown = () => viewer.page.evaluate(() => (window as unknown as { tandem: { video: { decoded: number } } }).tandem.video.decoded);
+    const start = await shown();
+    await new Promise((done) => setTimeout(done, 2000));
+    const fps = (await shown() - start) / 2 / 4;
+    const frames = await viewer.page.evaluate(() => (window as unknown as { tandem: { videoMessages: number } }).tandem.videoMessages);
+    console.log(`with 4 videos streaming: latency p50 ${p50.toFixed(1)} ms, p95 ${sorted[Math.floor(sorted.length * 0.95)]!.toFixed(1)} ms, ${frames} video messages, ${fps.toFixed(1)} fps per video`);
+    expect(p50).toBeLessThan(100);
+    expect(fps).toBeGreaterThan(10);
+    await friend.close();
+  });
+
+  it("streams 2D and WebGL canvases as video, only once a viewer can see them, including ones below the host's screen and for late joiners", async () => {
     const host = await open("/canvas");
     const link = await share(host);
     const friend = await chromium.launch({ executablePath: process.env.CHROME_PATH });
     const viewer = await watch(link, await friend.newContext());
     await expect.poll(() => viewer.mirror.locator("#flat").count(), { timeout: 15_000 }).toBe(1);
     await expect.poll(() => colorOf(viewer, "#flat"), { timeout: 10_000 }).toBe("5005");
+    await new Promise((done) => setTimeout(done, 1500));
+    expect(await colorOf(viewer, "#gl")).toBe("0000");
+    await viewer.mirror.locator("#gl").evaluate((el) => el.scrollIntoView());
     await expect.poll(() => colorOf(viewer, "#gl"), { timeout: 10_000 }).toBe("0405");
+    await viewer.mirror.locator("#flat").evaluate((el) => el.scrollIntoView());
     await host.evaluate(() => (window as unknown as { paint: (color: string) => void }).paint("rgb(0,0,255)"));
     await expect.poll(() => colorOf(viewer, "#flat"), { timeout: 10_000 }).toBe("0055");
     const late = await watch(link, await friend.newContext());
     await expect.poll(() => colorOf(late, "#flat"), { timeout: 15_000 }).toBe("0055");
+    await late.mirror.locator("#gl").evaluate((el) => el.scrollIntoView());
     await expect.poll(() => colorOf(late, "#gl"), { timeout: 10_000 }).toBe("0405");
     await friend.close();
   });

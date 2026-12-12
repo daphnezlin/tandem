@@ -2,5 +2,5 @@ import { installDispatchingCanvas, installDispatchingHooks } from "@tandem/mirro
 
 export default defineUnlistedScript(() => {
   installDispatchingHooks(window);
-  installDispatchingCanvas(window);
+  installDispatchingCanvas(window, { onlyShown: true });
 });

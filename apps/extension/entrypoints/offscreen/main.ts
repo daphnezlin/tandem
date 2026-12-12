@@ -19,7 +19,7 @@ const MAX_LOG = 1000;
 const HIGH_WATER = 8 * 1024 * 1024;
 const LOW_WATER = 1024 * 1024;
 const MAX_CACHED_ASSETS = 200;
-const VIDEO_WATER = 256 * 1024;
+const VIDEO_WATER = 1024 * 1024;
 
 type Asset = { ok: true; mime: string; data: string } | { ok: false; reason: string };
 
@@ -53,6 +53,7 @@ type Viewer = {
   ready: boolean;
   behind: boolean;
   needsKey: Set<string>;
+  visible: Set<string>;
 };
 
 class Session {
@@ -132,6 +133,7 @@ class Session {
       this.log = [];
       this.resyncing = false;
       this.broadcastEncoded(this.opening);
+      this.forgetShown(0);
       if (this.viewers.size) this.askForKeyframes();
       return;
     } else {
@@ -172,6 +174,7 @@ class Session {
       child.log = [];
       child.resyncing = false;
       if (child.link) this.broadcastEncoded(child.opening);
+      this.forgetShown(frame);
       if (this.viewers.size) child.port.postMessage({ type: "canvas-key" } satisfies ToRecorder);
     } else if (message.type === "batch") {
       if (!child.snapshot) return;
@@ -215,6 +218,8 @@ class Session {
   }
 
   stop() {
+    if (this.ticker) clearInterval(this.ticker);
+    this.ticker = null;
     this.stopped = true;
     this.toRecorder({ type: "stop" });
     for (const child of this.children.values()) child.port.postMessage({ type: "stop" } satisfies ToRecorder);
@@ -350,6 +355,7 @@ class Session {
       ready: false,
       behind: false,
       needsKey: new Set(),
+      visible: new Set(),
       decoder: new Decoder((message) => this.fromViewer(viewer, message as ViewerMessage)),
     };
     this.viewers.set(peer, viewer);
@@ -431,6 +437,7 @@ class Session {
     const viewer = this.viewers.get(peer);
     if (!viewer) return;
     this.viewers.delete(peer);
+    this.updateVisible();
     if (this.viewers.size === 0) {
       const stop: ToRecorder = { type: "canvas-stop" };
       this.toRecorder(stop);
@@ -449,7 +456,11 @@ class Session {
       if (this.snapshot) this.catchUp(viewer);
       else this.toRecorder({ type: "resync" });
     } else if (message.type === "keyframe") {
-      this.askForKeyframes();
+      if (message.items) for (const [frame, id] of message.items) this.askForKeyframe(frame, id);
+      else this.askForKeyframes();
+    } else if (message.type === "visible") {
+      viewer.visible = new Set(message.items.map(([frame, id]) => `${frame}:${id}`));
+      this.updateVisible();
     } else if (message.type === "pointer") {
       this.moveCursor(viewer.peer, message.anchor);
       if (!this.share.control) return;
@@ -545,10 +556,11 @@ class Session {
   private broadcastVideo(message: Extract<HostMessage, { type: "canvas" }>) {
     const key = `${message.frame ?? 0}:${message.id}`;
     const startsClean = message.message.kind !== "frame" || message.message.key;
-    const encoded = encode(message);
+    const encoded = encode(message, false);
     this.queue = this.queue.then(async () => {
       const frames = await encoded;
       let skipped = false;
+      const frameId = message.frame ?? 0;
       for (const viewer of this.viewers.values()) {
         if (!viewer.ready) continue;
         if (viewer.needsKey.has(key)) {
@@ -562,16 +574,65 @@ class Session {
         }
         this.write(viewer, frames);
       }
-      if (skipped) this.askForKeyframesSoon();
+      if (skipped) this.askForKeyframe(frameId, message.id);
     });
   }
 
-  private keyframeAsked = 0;
+  private keyframeAsked = new Map<string, number>();
 
-  private askForKeyframesSoon() {
-    if (performance.now() - this.keyframeAsked < 1000) return;
-    this.keyframeAsked = performance.now();
-    this.askForKeyframes();
+  private askForKeyframe(frame: number, id: number) {
+    const key = `${frame}:${id}`;
+    const now = performance.now();
+    if (now - (this.keyframeAsked.get(key) ?? 0) < 500) return;
+    this.keyframeAsked.set(key, now);
+    const ask: ToRecorder = { type: "canvas-key", ids: [id] };
+    if (frame === 0) this.toRecorder(ask);
+    else this.children.get(frame)?.port.postMessage(ask);
+  }
+  private shown = new Set<string>();
+
+  private updateVisible() {
+    const wanted = new Set<string>();
+    for (const viewer of this.viewers.values()) for (const key of viewer.visible) wanted.add(key);
+    const changes = new Map<number, { show: number[]; hide: number[] }>();
+    const change = (key: string, show: boolean) => {
+      const [frame, id] = key.split(":").map(Number) as [number, number];
+      let entry = changes.get(frame);
+      if (!entry) changes.set(frame, (entry = { show: [], hide: [] }));
+      (show ? entry.show : entry.hide).push(id);
+    };
+    for (const key of wanted) if (!this.shown.has(key)) change(key, true);
+    for (const key of this.shown) if (!wanted.has(key)) change(key, false);
+    this.shown = wanted;
+    this.tickVideo();
+    for (const [frame, { show, hide }] of changes) {
+      const message: ToRecorder = { type: "canvas-visible", show, hide };
+      if (frame === 0) this.toRecorder(message);
+      else this.children.get(frame)?.port.postMessage(message);
+    }
+  }
+
+  private ticker: ReturnType<typeof setInterval> | null = null;
+
+  private tickVideo() {
+    const frames = new Set<number>();
+    for (const key of this.shown) frames.add(Number(key.split(":")[0]));
+    if (!frames.size) {
+      if (this.ticker) clearInterval(this.ticker);
+      this.ticker = null;
+      return;
+    }
+    if (!this.ticker) this.ticker = setInterval(() => this.tickVideo(), 1000 / 15);
+    const tick: ToRecorder = { type: "canvas-tick" };
+    for (const frame of frames) {
+      if (frame === 0) this.toRecorder(tick);
+      else this.children.get(frame)?.port.postMessage(tick);
+    }
+  }
+
+  private forgetShown(frame: number) {
+    for (const key of this.shown) if (key.startsWith(`${frame}:`)) this.shown.delete(key);
+    this.updateVisible();
   }
 
   private askForKeyframes() {

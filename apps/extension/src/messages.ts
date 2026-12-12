@@ -23,8 +23,10 @@ export type ToRecorder =
   | { type: "cursors"; cursors: Cursor[] }
   | { type: "tap"; cursor: Cursor }
   | { type: "fetch-asset"; id: number; url: string }
-  | { type: "canvas-key" }
-  | { type: "canvas-stop" };
+  | { type: "canvas-key"; ids?: number[] }
+  | { type: "canvas-stop" }
+  | { type: "canvas-tick" }
+  | { type: "canvas-visible"; show: number[]; hide: number[] };
 
 export type Share = { tabId: number; room: string; token: string; link: string; control: boolean };
 

@@ -1,4 +1,4 @@
-import { CANVAS_CONTROL, CANVAS_EVENT, ChangeRecorder, Controller, anchorFor, caretOf, scrollPosition, selectedRange, splitSnapshot, type Anchor, type ControlAction } from "@tandem/mirror";
+import { CANVAS_CONTROL, CANVAS_EVENT, CANVAS_SHOW, ChangeRecorder, Controller, anchorFor, caretOf, scrollPosition, selectedRange, splitSnapshot, type Anchor, type ControlAction } from "@tandem/mirror";
 import { now } from "@tandem/wire";
 import type { RecorderMessage, ToRecorder } from "../src/messages.ts";
 import { declaredFonts, fetchBytes, toBase64 } from "../src/assets.ts";
@@ -55,7 +55,7 @@ function record(flags: Record<symbol, boolean>, top: boolean) {
 
   const send = (message: RecorderMessage) => port.postMessage(message);
 
-  const canvases = (command: "start" | "stop" | "key") => document.dispatchEvent(new CustomEvent(CANVAS_CONTROL, { detail: command }));
+  const canvases = (command: "start" | "stop" | "key" | "tick") => document.dispatchEvent(new CustomEvent(CANVAS_CONTROL, { detail: command }));
 
   const onCanvas = (event: Event) => {
     const raw = (event as CustomEvent).detail;
@@ -271,10 +271,23 @@ function record(flags: Record<symbol, boolean>, top: boolean) {
       else if (message.type === "cursors") overlay.render(message.cursors);
       else if (message.type === "tap") overlay.tap(message.cursor);
       else if (message.type === "fetch-asset") void fetchAsset(message.id, message.url);
-      else if (message.type === "canvas-key") {
+      else if (message.type === "canvas-key" && message.ids) {
+        for (const id of message.ids) recorder?.registry.node(id)?.dispatchEvent(new CustomEvent(CANVAS_SHOW, { detail: "key", composed: true }));
+      } else if (message.type === "canvas-key") {
         canvases("start");
         canvases("key");
       } else if (message.type === "canvas-stop") canvases("stop");
+      else if (message.type === "canvas-tick") canvases("tick");
+      else if (message.type === "canvas-visible") {
+        for (const [ids, detail] of [[message.show, "show"], [message.hide, "hide"]] as const) {
+          for (const id of ids) {
+            const node = recorder?.registry.node(id);
+            if (node instanceof HTMLIFrameElement) {
+              if (detail === "show" && node.loading === "lazy") node.loading = "eager";
+            } else node?.dispatchEvent(new CustomEvent(CANVAS_SHOW, { detail, composed: true }));
+          }
+        }
+      }
       else if (message.type === "stop") {
         end();
         port.disconnect();

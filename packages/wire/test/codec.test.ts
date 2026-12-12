@@ -44,4 +44,27 @@ describe("wire codec", () => {
     const sent = (await encode(html)).reduce((sum, frame) => sum + frame.length, 0);
     expect(sent).toBeLessThan(raw / 5);
   });
+
+  it("can skip compression for data that doesn't compress, like video, and still decodes it", async () => {
+    const random = Array.from({ length: 200_000 }, () => String.fromCharCode(65 + Math.floor(Math.random() * 26))).join("");
+    const message = { type: "canvas", data: random };
+    const frames = await encode(message, false);
+    expect(frames.every((frame) => (frame[0]! & 2) === 0)).toBe(true);
+    const received: unknown[] = [];
+    const decoder = new Decoder((decoded) => received.push(decoded));
+    for (const frame of frames) decoder.push(frame.slice().buffer);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(received).toEqual([message]);
+  });
+
+  it("keeps decoding after one message fails to handle", async () => {
+    const received: unknown[] = [];
+    const decoder = new Decoder((message) => {
+      if ((message as { boom?: boolean }).boom) throw new Error("boom");
+      received.push(message);
+    });
+    for (const message of [{ n: 1 }, { boom: true }, { n: 2 }]) for (const frame of await encode(message)) decoder.push(frame.slice().buffer);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(received).toEqual([{ n: 1 }, { n: 2 }]);
+  });
 });

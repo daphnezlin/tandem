@@ -1,11 +1,12 @@
 export const CANVAS_EVENT = "tandem-canvas";
 export const CANVAS_CONTROL = "tandem-canvas-control";
+export const CANVAS_SHOW = "tandem-canvas-show";
 
 export type CanvasMessage =
   | { kind: "frame"; key: boolean; ts: number; data: string; codec?: string; width?: number; height?: number }
   | { kind: "blocked" };
 
-export type CaptureOptions = { fps?: number; maxSide?: number; keyEvery?: number };
+export type CaptureOptions = { fps?: number; maxSide?: number; keyEvery?: number; onlyShown?: boolean };
 
 type Win = Window & typeof globalThis;
 
@@ -84,6 +85,8 @@ export class CanvasCapture {
   private ticking: ReturnType<typeof setTimeout> | null = null;
   private captures = new Map<Source, Capture>();
   private rescan: ReturnType<typeof setInterval> | null = null;
+  private filtered = false;
+  private wanted = new WeakSet<Source>();
   readonly stats = { sources: 0, videos: 0, encoded: 0, blocked: 0, codec: "", lastError: "" };
   private fps: number;
   private maxSide: number;
@@ -97,6 +100,7 @@ export class CanvasCapture {
     this.fps = options.fps ?? 15;
     this.maxSide = options.maxSide ?? 1280;
     this.keyEvery = options.keyEvery ?? 3000;
+    this.filtered = options.onlyShown ?? false;
   }
 
   install(): void {
@@ -177,6 +181,44 @@ export class CanvasCapture {
     this.ticking = null;
     for (const capture of this.captures.values()) this.close(capture);
     this.captures.clear();
+  }
+
+  pulse(): void {
+    if (!this.active || this.win.document.visibilityState !== "hidden") return;
+    if (this.ticking) clearTimeout(this.ticking);
+    this.ticking = null;
+    this.tick();
+  }
+
+  keyFor(el: Source): void {
+    const capture = this.captures.get(el);
+    if (!capture || capture.blocked) return;
+    capture.needKey = true;
+    if (capture.scratch) capture.fresh = true;
+    this.schedule();
+  }
+
+  show(el: Source, visible: boolean): void {
+    this.filtered = true;
+    if (!visible) {
+      this.wanted.delete(el);
+      return;
+    }
+    this.wanted.add(el);
+    const capture = this.captures.get(el);
+    if (capture && !capture.blocked) {
+      capture.needKey = true;
+      if (capture.scratch) capture.fresh = true;
+    } else if (!capture && this.active) {
+      if (el instanceof this.win.HTMLVideoElement) this.watchVideo(el);
+      else this.snap(el, true);
+    }
+    if (capture?.blocked) this.emit(el, { kind: "blocked" });
+    this.schedule();
+  }
+
+  private isWanted(el: Source): boolean {
+    return !this.filtered || this.wanted.has(el);
   }
 
   requestKey(): void {
@@ -294,7 +336,7 @@ export class CanvasCapture {
     let wait = Infinity;
     const now = performance.now();
     for (const capture of this.captures.values()) {
-      if (capture.fresh || playing(capture.el)) wait = Math.min(wait, Math.max(0, capture.last + 1000 / this.fps - now));
+      if ((capture.fresh || playing(capture.el)) && this.isWanted(capture.el)) wait = Math.min(wait, Math.max(0, capture.last + 1000 / this.fps - now));
     }
     if (wait === Infinity) return;
     this.ticking = setTimeout(this.tick, wait);
@@ -310,9 +352,16 @@ export class CanvasCapture {
         this.captures.delete(capture.el);
         continue;
       }
-      if (playing(capture.el) && !capture.blocked && now - capture.last >= 1000 / this.fps - 1) this.snap(capture.el, false);
-      if (!capture.fresh || capture.blocked || now - capture.last < 1000 / this.fps - 1) continue;
-      this.encode(capture, now);
+      try {
+        const wanted = this.isWanted(capture.el);
+        if (wanted && playing(capture.el) && !capture.blocked && now - capture.last >= 1000 / this.fps - 1) this.snap(capture.el, false);
+        if (!wanted || !capture.fresh || capture.blocked || now - capture.last < 1000 / this.fps - 1) continue;
+        this.encode(capture, now);
+      } catch (error) {
+        this.stats.lastError = String(error).slice(0, 80);
+        this.close(capture);
+        capture.needKey = true;
+      }
     }
     this.schedule();
   };
@@ -379,6 +428,7 @@ export class CanvasCapture {
       capture.encodedWidth = width;
       capture.encodedHeight = height;
       capture.needKey = true;
+      capture.lastKey = performance.now() - Math.random() * this.keyEvery;
       this.schedule();
     });
   }
@@ -421,7 +471,19 @@ export function installDispatchingCanvas(win: Win, options?: CaptureOptions): vo
     if (command === "start") capture.start();
     else if (command === "stop") capture.stop();
     else if (command === "key") capture.requestKey();
+    else if (command === "tick") capture.pulse();
   });
+  win.document.addEventListener(
+    CANVAS_SHOW,
+    (event) => {
+      const el = event.composedPath()[0];
+      if (!(el instanceof win.HTMLCanvasElement || el instanceof win.HTMLVideoElement)) return;
+      const detail = (event as CustomEvent).detail;
+      if (detail === "key") capture.keyFor(el);
+      else capture.show(el, detail === "show");
+    },
+    true,
+  );
 }
 
 type Playing = {
@@ -437,9 +499,9 @@ type Playing = {
 export class CanvasPlayer {
   readonly stats = { decoded: 0, errors: 0, lastError: "" };
   private playing = new Map<string, Playing>();
-  private asked = 0;
+  private asked = new Map<string, number>();
 
-  constructor(private needKey: () => void) {}
+  constructor(private needKey: (key: string) => void) {}
 
   play(key: string, message: CanvasMessage, target: () => Source | null): void {
     if (message.kind === "blocked") {
@@ -456,7 +518,7 @@ export class CanvasPlayer {
       }
     }
     if (!entry || entry.decoder.state !== "configured") {
-      this.askForKey();
+      this.askForKey(key);
       return;
     }
     entry.target = target;
@@ -492,7 +554,7 @@ export class CanvasPlayer {
           this.stats.errors++;
           this.stats.lastError = error.message.slice(0, 60);
           this.playing.delete(key);
-          this.askForKey();
+          this.askForKey(key);
         },
       }),
     };
@@ -507,11 +569,11 @@ export class CanvasPlayer {
     if (entry && entry.decoder.state !== "closed") entry.decoder.close();
   }
 
-  private askForKey(): void {
+  private askForKey(key: string): void {
     const now = performance.now();
-    if (now - this.asked < 1000) return;
-    this.asked = now;
-    this.needKey();
+    if (now - (this.asked.get(key) ?? 0) < 500) return;
+    this.asked.set(key, now);
+    this.needKey(key);
   }
 }
 
