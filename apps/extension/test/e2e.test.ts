@@ -219,6 +219,15 @@ async function mirrorOf(page: Page): Promise<Frame> {
   return mirror;
 }
 
+const scrollViewerTo = async (viewer: { page: Page; mirror: Frame }, selector: string) => {
+  if (!(await viewer.page.locator("#follow").isVisible())) {
+    await viewer.mirror.locator("body").hover({ position: { x: 5, y: 5 } });
+    await viewer.page.mouse.wheel(0, 120);
+    await expect.poll(() => viewer.page.locator("#follow").isVisible()).toBe(true);
+  }
+  await viewer.mirror.locator(selector).evaluate((el) => el.scrollIntoView());
+};
+
 describe("shared control", () => {
   it("lets a viewer click, type, submit and open hover menus when the host allows it", async () => {
     const host = await open("/c");
@@ -686,8 +695,19 @@ describe("canvas", () => {
     const friend = await chromium.launch({ executablePath: process.env.CHROME_PATH });
     const viewer = await watch(link, await friend.newContext());
     await expect.poll(() => viewer.mirror.locator("#later").count(), { timeout: 15_000 }).toBe(1);
-    await viewer.mirror.locator("#later").evaluate((el) => el.scrollIntoView());
-    await expect.poll(() => viewer.mirror.frameLocator("#later").locator("#inner").textContent(), { timeout: 15_000 }).toBe("inside");
+    await scrollViewerTo(viewer, "#later");
+    const state = async () =>
+      JSON.stringify({
+        hostLoading: await host.locator("#later").getAttribute("loading"),
+        hostLoaded: loaded(),
+        hostFrames: host.frames().map((frame) => frame.url()),
+        viewerLoading: await viewer.mirror.locator("#later").getAttribute("loading"),
+        viewerBox: await viewer.mirror.locator("#later").boundingBox(),
+      });
+    await expect.poll(async () => (loaded() ? "loaded" : await state()), { timeout: 15_000 }).toBe("loaded");
+    await expect
+      .poll(() => viewer.mirror.frameLocator("#later").locator("#inner").textContent({ timeout: 1000 }).catch(state), { timeout: 15_000 })
+      .toBe("inside");
     expect(loaded()).toBe(true);
     expect(await host.evaluate(() => scrollY)).toBe(0);
     await friend.close();
@@ -736,14 +756,14 @@ describe("canvas", () => {
     await expect.poll(() => colorOf(viewer, "#flat"), { timeout: 10_000 }).toBe("5005");
     await new Promise((done) => setTimeout(done, 1500));
     expect(await colorOf(viewer, "#gl")).toBe("0000");
-    await viewer.mirror.locator("#gl").evaluate((el) => el.scrollIntoView());
+    await scrollViewerTo(viewer, "#gl");
     await expect.poll(() => colorOf(viewer, "#gl"), { timeout: 10_000 }).toBe("0405");
-    await viewer.mirror.locator("#flat").evaluate((el) => el.scrollIntoView());
+    await scrollViewerTo(viewer, "#flat");
     await host.evaluate(() => (window as unknown as { paint: (color: string) => void }).paint("rgb(0,0,255)"));
     await expect.poll(() => colorOf(viewer, "#flat"), { timeout: 10_000 }).toBe("0055");
     const late = await watch(link, await friend.newContext());
     await expect.poll(() => colorOf(late, "#flat"), { timeout: 15_000 }).toBe("0055");
-    await late.mirror.locator("#gl").evaluate((el) => el.scrollIntoView());
+    await scrollViewerTo(late, "#gl");
     await expect.poll(() => colorOf(late, "#gl"), { timeout: 10_000 }).toBe("0405");
     await friend.close();
   });
