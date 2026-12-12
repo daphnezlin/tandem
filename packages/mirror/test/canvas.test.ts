@@ -66,6 +66,26 @@ describe("canvas streaming", () => {
     capture.stop();
   });
 
+  it("keeps a canvas's transparent parts transparent, even though the video codec has no alpha", async () => {
+    const { host, capture, copyOf, until } = await setup(`<html><body><canvas id="c" width="200" height="100"></canvas>
+      <script>const c = document.getElementById("c").getContext("2d"); c.fillStyle = "rgb(255,0,0)"; c.fillRect(0, 0, 100, 100);</script></body></html>`);
+    capture.start();
+    const canvas = host.getElementById("c") as HTMLCanvasElement;
+    const at = (x: number, y: number) => {
+      const copy = copyOf(canvas);
+      const probe = document.createElement("canvas");
+      probe.width = copy.width;
+      probe.height = copy.height;
+      const context = probe.getContext("2d")!;
+      context.drawImage(copy, 0, 0);
+      return [...context.getImageData(x, y, 1, 1).data];
+    };
+    expect(await until(() => near(at(50, 50), [255, 0, 0, 255]))).toBe(true);
+    expect(at(150, 50)[3]).toBeLessThan(20);
+    expect(at(10, 50)[3]).toBeGreaterThan(240);
+    capture.stop();
+  });
+
   it("captures WebGL right after it draws, even off screen and without preserveDrawingBuffer", async () => {
     const { host, win, capture, copyOf, until } = await setup(`<html><body><div style="height:3000px"></div><canvas id="g" width="160" height="160"></canvas></body></html>`);
     capture.start();

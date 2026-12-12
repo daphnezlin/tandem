@@ -55,6 +55,10 @@ function record(flags: Record<symbol, boolean>, top: boolean) {
 
   const send = (message: RecorderMessage) => port.postMessage(message);
 
+  const wake = (frame: HTMLIFrameElement) => {
+    if (frame.loading === "lazy") frame.loading = "eager";
+  };
+
   const canvases = (command: "start" | "stop" | "key" | "tick" | "high" | "low") => document.dispatchEvent(new CustomEvent(CANVAS_CONTROL, { detail: command }));
 
   const onCanvas = (event: Event) => {
@@ -284,7 +288,7 @@ function record(flags: Record<symbol, boolean>, top: boolean) {
           for (const id of ids) {
             const node = recorder?.registry.node(id);
             if (node instanceof HTMLIFrameElement) {
-              if (detail === "show" && node.loading === "lazy") node.loading = "eager";
+              if (detail === "show") wake(node);
             } else node?.dispatchEvent(new CustomEvent(CANVAS_SHOW, { detail, composed: true }));
           }
         }

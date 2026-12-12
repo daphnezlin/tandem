@@ -3,7 +3,7 @@ export const CANVAS_CONTROL = "tandem-canvas-control";
 export const CANVAS_SHOW = "tandem-canvas-show";
 
 export type CanvasMessage =
-  | { kind: "frame"; key: boolean; ts: number; data: string; codec?: string; width?: number; height?: number }
+  | { kind: "frame"; key: boolean; ts: number; data: string; codec?: string; width?: number; height?: number; alpha?: boolean }
   | { kind: "blocked" };
 
 export type CaptureOptions = { fps?: number; maxSide?: number; keyEvery?: number; onlyShown?: boolean };
@@ -27,6 +27,10 @@ type Capture = {
   encodedWidth: number;
   encodedHeight: number;
   configuring: boolean;
+  alpha: boolean;
+  alphaChecked: number;
+  packed: OffscreenCanvas | null;
+  mask: OffscreenCanvas | null;
 };
 
 const DRAW_2D = ["fill", "fillRect", "fillText", "stroke", "strokeRect", "strokeText", "drawImage", "putImageData", "clearRect", "reset"];
@@ -288,6 +292,10 @@ export class CanvasCapture {
         encodedWidth: 0,
         encodedHeight: 0,
         configuring: false,
+        alpha: false,
+        alphaChecked: -Infinity,
+        packed: null,
+        mask: null,
       };
       this.captures.set(el, capture);
     }
@@ -303,7 +311,7 @@ export class CanvasCapture {
     const box = el.getBoundingClientRect();
     const shown = Math.max(box.width, box.height) * (this.win.devicePixelRatio || 1);
     const cap = this.high ? this.maxSide : Math.min(this.maxSide, 960);
-    const scale = Math.min(1, cap / longest, shown > 0 ? Math.max(shown, MIN_SIDE * 4) / longest : 1);
+    const scale = Math.min(1, cap / longest, shown > 0 ? Math.max(shown, MIN_SIDE * 4) / longest : 1, capture.alpha ? cap / 2 / sourceWidth : 1);
     const width = Math.max(2, Math.floor((sourceWidth * scale) / 2) * 2);
     const height = Math.max(2, Math.floor((sourceHeight * scale) / 2) * 2);
     if (!capture.scratch || capture.width !== width || capture.height !== height) {
@@ -382,16 +390,62 @@ export class CanvasCapture {
     this.schedule();
   };
 
+  private see(capture: Capture, now: number): void {
+    if (now - capture.alphaChecked < 2000 || !capture.scratch) return;
+    capture.alphaChecked = now;
+    const probe = new OffscreenCanvas(16, 16);
+    const context = probe.getContext("2d", { willReadFrequently: true });
+    if (!context) return;
+    context.drawImage(capture.scratch, 0, 0, 16, 16);
+    let clear = false;
+    try {
+      const pixels = context.getImageData(0, 0, 16, 16).data;
+      for (let i = 3; i < pixels.length && !clear; i += 4) clear = pixels[i]! < 250;
+    } catch {
+      return;
+    }
+    if (clear !== capture.alpha) {
+      capture.alpha = clear;
+      capture.needKey = true;
+    }
+  }
+
+  private pack(capture: Capture): OffscreenCanvas {
+    const { width, height, scratch } = capture;
+    if (!capture.packed || capture.packed.width !== width * 2 || capture.packed.height !== height) {
+      capture.packed = new OffscreenCanvas(width * 2, height);
+      capture.mask = new OffscreenCanvas(width, height);
+    }
+    const mask = capture.mask!.getContext("2d")!;
+    mask.globalCompositeOperation = "copy";
+    mask.drawImage(scratch!, 0, 0);
+    mask.globalCompositeOperation = "source-in";
+    mask.fillStyle = "#fff";
+    mask.fillRect(0, 0, width, height);
+    mask.globalCompositeOperation = "destination-over";
+    mask.fillStyle = "#000";
+    mask.fillRect(0, 0, width, height);
+    const packed = capture.packed.getContext("2d")!;
+    packed.globalCompositeOperation = "source-over";
+    packed.fillStyle = "#000";
+    packed.fillRect(0, 0, width, height);
+    packed.drawImage(scratch!, 0, 0);
+    packed.drawImage(capture.mask!, width, 0);
+    return capture.packed;
+  }
+
   private encode(capture: Capture, now: number): void {
     if (!capture.scratch) return;
-    if (!capture.encoder || capture.encodedWidth !== capture.width || capture.encodedHeight !== capture.height) {
+    this.see(capture, now);
+    const encodeWidth = capture.alpha ? capture.width * 2 : capture.width;
+    if (!capture.encoder || capture.encodedWidth !== encodeWidth || capture.encodedHeight !== capture.height) {
       this.configure(capture);
       return;
     }
     if (capture.encoder.encodeQueueSize > 2) return;
     let frame: VideoFrame;
     try {
-      frame = new VideoFrame(capture.scratch, { timestamp: Math.round(now * 1000) });
+      frame = new VideoFrame(capture.alpha ? this.pack(capture) : capture.scratch, { timestamp: Math.round(now * 1000) });
     } catch {
       this.block(capture);
       return;
@@ -412,7 +466,9 @@ export class CanvasCapture {
     if (capture.configuring) return;
     capture.configuring = true;
     this.close(capture);
-    const { width, height } = capture;
+    const alpha = capture.alpha;
+    const width = alpha ? capture.width * 2 : capture.width;
+    const height = capture.height;
     const bitrate = this.high
       ? Math.round(Math.min(4_000_000, Math.max(500_000, width * height * this.fps * 0.1)))
       : Math.round(Math.min(800_000, Math.max(150_000, width * height * this.fps * 0.05)));
@@ -431,7 +487,7 @@ export class CanvasCapture {
             key,
             ts: chunk.timestamp,
             data: bytesToBase64(bytes),
-            ...(key ? { codec, width, height } : {}),
+            ...(key ? { codec, width, height, ...(alpha ? { alpha } : {}) } : {}),
           });
         },
         error: (error) => {
@@ -507,6 +563,8 @@ export function installDispatchingCanvas(win: Win, options?: CaptureOptions): vo
 }
 
 type Playing = {
+  alpha: boolean;
+  unpacker: Unpacker | null;
   decoder: VideoDecoder;
   codec: string;
   width: number;
@@ -532,9 +590,10 @@ export class CanvasPlayer {
     }
     let entry = this.playing.get(key);
     if (message.codec && message.width && message.height) {
-      if (!entry || entry.codec !== message.codec || entry.width !== message.width || entry.height !== message.height || entry.decoder.state === "closed") {
+      const alpha = message.alpha ?? false;
+      if (!entry || entry.codec !== message.codec || entry.width !== message.width || entry.height !== message.height || entry.alpha !== alpha || entry.decoder.state === "closed") {
         this.stopOne(key);
-        entry = this.start(key, message.codec, message.width, message.height, target);
+        entry = this.start(key, message.codec, message.width, message.height, target, alpha);
       }
     }
     if (!entry || entry.decoder.state !== "configured") {
@@ -550,8 +609,10 @@ export class CanvasPlayer {
     for (const key of [...this.playing.keys()]) this.stopOne(key);
   }
 
-  private start(key: string, codec: string, width: number, height: number, target: () => Source | null): Playing {
+  private start(key: string, codec: string, width: number, height: number, target: () => Source | null, alpha: boolean): Playing {
     const entry: Playing = {
+      alpha,
+      unpacker: null,
       codec,
       width,
       height,
@@ -561,11 +622,18 @@ export class CanvasPlayer {
       decoder: new VideoDecoder({
         output: (frame) => {
           const el = entry.target();
+          let image: CanvasImageSource = frame;
+          if (entry.alpha && el) {
+            entry.unpacker ??= new Unpacker(el.ownerDocument, entry.width / 2, entry.height);
+            image = entry.unpacker.unpack(frame) ?? frame;
+          }
           if (el?.tagName === "CANVAS") {
             const canvas = el as HTMLCanvasElement;
-            canvas.getContext("2d")?.drawImage(frame, 0, 0, canvas.width, canvas.height);
+            const context = canvas.getContext("2d");
+            context?.clearRect(0, 0, canvas.width, canvas.height);
+            context?.drawImage(image, 0, 0, canvas.width, canvas.height);
           } else if (el?.tagName === "VIDEO") {
-            showOnVideo(entry, el as HTMLVideoElement, frame);
+            showOnVideo(entry, el as HTMLVideoElement, image);
           }
           this.stats.decoded++;
           frame.close();
@@ -597,18 +665,68 @@ export class CanvasPlayer {
   }
 }
 
-function showOnVideo(entry: Playing, video: HTMLVideoElement, frame: VideoFrame): void {
+function showOnVideo(entry: Playing, video: HTMLVideoElement, frame: CanvasImageSource): void {
+  const width = entry.alpha ? entry.width / 2 : entry.width;
   if (!entry.buffer) {
     entry.buffer = video.ownerDocument.createElement("canvas");
-    entry.buffer.width = entry.width;
+    entry.buffer.width = width;
     entry.buffer.height = entry.height;
   }
-  entry.buffer.getContext("2d")?.drawImage(frame, 0, 0, entry.width, entry.height);
+  const context = entry.buffer.getContext("2d");
+  context?.clearRect(0, 0, width, entry.height);
+  context?.drawImage(frame, 0, 0, width, entry.height);
   if (!entry.stream) entry.stream = entry.buffer.captureStream();
   if (video.srcObject !== entry.stream) {
     video.muted = true;
     video.srcObject = entry.stream;
     void video.play().catch(() => {});
+  }
+}
+
+const UNPACK_VERTEX = `attribute vec2 p; varying vec2 uv; void main() { uv = vec2((p.x + 1.0) / 2.0, (1.0 - p.y) / 2.0); gl_Position = vec4(p, 0.0, 1.0); }`;
+const UNPACK_FRAGMENT = `precision mediump float; varying vec2 uv; uniform sampler2D t; void main() { vec3 color = texture2D(t, vec2(uv.x * 0.5, uv.y)).rgb; float alpha = texture2D(t, vec2(0.5 + uv.x * 0.5, uv.y)).r; gl_FragColor = vec4(color * step(0.004, alpha), alpha); }`;
+
+class Unpacker {
+  readonly canvas: HTMLCanvasElement;
+  private gl: WebGLRenderingContext | null;
+
+  constructor(doc: Document, width: number, height: number) {
+    this.canvas = doc.createElement("canvas");
+    this.canvas.width = width;
+    this.canvas.height = height;
+    this.gl = this.canvas.getContext("webgl", { premultipliedAlpha: true, alpha: true });
+    const gl = this.gl;
+    if (!gl) return;
+    const program = gl.createProgram()!;
+    for (const [type, source] of [[gl.VERTEX_SHADER, UNPACK_VERTEX], [gl.FRAGMENT_SHADER, UNPACK_FRAGMENT]] as const) {
+      const shader = gl.createShader(type)!;
+      gl.shaderSource(shader, source);
+      gl.compileShader(shader);
+      gl.attachShader(program, shader);
+    }
+    gl.linkProgram(program);
+    gl.useProgram(program);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+    const position = gl.getAttribLocation(program, "p");
+    gl.enableVertexAttribArray(position);
+    gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
+    gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  }
+
+  unpack(frame: VideoFrame): HTMLCanvasElement | null {
+    const gl = this.gl;
+    if (!gl) return null;
+    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, frame);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    return this.canvas;
   }
 }
 
