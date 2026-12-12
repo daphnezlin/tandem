@@ -1,5 +1,7 @@
 # tandem
 
+[![CI](https://github.com/daphnezlin/tandem/actions/workflows/ci.yml/badge.svg)](https://github.com/daphnezlin/tandem/actions/workflows/ci.yml)
+
 Browse any website together. One person shares a tab, everyone else opens a link and sees it live, and if the host allows it they can click, type and navigate while the whole group follows along.
 
 No installs for viewers, no screen sharing, no site integration. It works on sites that have never heard of it.
