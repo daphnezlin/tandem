@@ -1,4 +1,4 @@
-import type { Anchor, Batch, Caret, ControlAction, Fill, ScrollPosition, Snapshot } from "@tandem/mirror";
+import type { Anchor, Batch, CanvasMessage, Caret, ControlAction, Fill, ScrollPosition, Snapshot } from "@tandem/mirror";
 
 export type Cursor = Anchor & { peer: string; name: string; color: string };
 
@@ -19,7 +19,8 @@ export type HostMessage =
   | { type: "scroll"; position: ScrollPosition }
   | { type: "asset"; id: number; ok: boolean; mime?: string; data?: string; reason?: string }
   | { type: "box-scroll"; id: number; top: number; left: number }
-  | { type: "caret"; caret: Caret | null; frame?: number };
+  | { type: "caret"; caret: Caret | null; frame?: number }
+  | { type: "canvas"; id: number; message: CanvasMessage; frame?: number };
 
 export type ViewerMessage =
   | { type: "ping"; sent: number }
@@ -27,7 +28,9 @@ export type ViewerMessage =
   | { type: "pointer"; anchor: Anchor | null }
   | { type: "tap"; anchor: Anchor }
   | { type: "asset"; id: number; url: string }
-  | { type: "control"; action: ControlAction; frame?: number };
+  | { type: "control"; action: ControlAction; frame?: number }
+  | { type: "keyframe"; items?: [number, number][] }
+  | { type: "visible"; items: [number, number][] };
 
 export type SignalFromServer =
   | { type: "hello"; iceServers: RTCIceServer[] }
@@ -60,9 +63,9 @@ async function pipe(bytes: Uint8Array, stream: CompressionStream | Decompression
   return new Uint8Array(await new Response(piped).arrayBuffer());
 }
 
-export async function encode(message: unknown): Promise<Uint8Array[]> {
+export async function encode(message: unknown, compress = true): Promise<Uint8Array[]> {
   const json = new TextEncoder().encode(JSON.stringify(message));
-  const gzip = json.length > COMPRESS_OVER;
+  const gzip = compress && json.length > COMPRESS_OVER;
   const body = gzip ? await pipe(json, new CompressionStream("gzip")) : json;
   const frames: Uint8Array[] = [];
   for (let offset = 0; offset < body.length || frames.length === 0; offset += CHUNK) {
@@ -96,8 +99,12 @@ export class Decoder {
         body.set(part, offset);
         offset += part.length;
       }
-      const json = gzip ? await pipe(body, new DecompressionStream("gzip")) : body;
-      this.onMessage(JSON.parse(new TextDecoder().decode(json)), size + parts.length);
+      try {
+        const json = gzip ? await pipe(body, new DecompressionStream("gzip")) : body;
+        this.onMessage(JSON.parse(new TextDecoder().decode(json)), size + parts.length);
+      } catch (error) {
+        console.error("tandem couldn't handle a message", error);
+      }
     });
   }
 }

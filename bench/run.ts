@@ -17,6 +17,7 @@ const sitesFile = flag("sites", here("./sites.txt"));
 const activitySeconds = Number(flag("seconds", "10"));
 const headed = args.includes("--headed");
 const proxy = !args.includes("--no-proxy");
+const canvas = !args.includes("--no-canvas");
 const runs = Number(flag("runs", "3"));
 const viewport = { width: 1280, height: 800 };
 const VIEWER_URL = "https://viewer.tandem.test/";
@@ -55,6 +56,7 @@ interface Result {
   opsKBPerMin?: number;
   opsGzipKBPerMin?: number;
   missing?: number;
+  canvasesStreamed?: number;
   brokenStyles?: string[];
   fidelity?: number;
   fidelityRange?: [number, number];
@@ -92,7 +94,7 @@ async function measure(url: string): Promise<Result> {
     await host.waitForTimeout(1500);
     await inject(host);
 
-    const started = await host.evaluate(() => {
+    const started = await host.evaluate((canvas: boolean) => {
       const w = window as any;
       w.__batches = [];
       w.__stats = [];
@@ -106,8 +108,20 @@ async function measure(url: string): Promise<Result> {
       const t0 = performance.now();
       const snapshot = recorder.start();
       const ms = performance.now() - t0;
+      if (canvas) {
+        w.__frames = new Map();
+        const capture = new w.Tandem.CanvasCapture(window, (el: Element, message: { kind: string; key?: boolean }) => {
+          const id = recorder.registry.get(el);
+          if (id === undefined) return;
+          if (message.kind !== "frame" || message.key || !w.__frames.has(id)) w.__frames.set(id, []);
+          w.__frames.get(id).push(message);
+        });
+        capture.install();
+        capture.start();
+        w.__capture = capture;
+      }
       return { snapshot, ms, nodes: document.querySelectorAll("*").length };
-    });
+    }, canvas);
 
     const steps = activitySeconds * 4;
     for (let i = 0; i < steps; i++) {
@@ -180,6 +194,7 @@ async function measure(url: string): Promise<Result> {
       ({ snapshot, batches }: { snapshot: Snapshot; batches: Batch[] }) => {
         const w = window as any;
         const mirror = new w.Tandem.Mirror(document);
+        w.__mirror = mirror;
         mirror.applySnapshot(snapshot);
         for (const b of batches) mirror.applyBatch(b);
         return mirror.missing as number;
@@ -200,6 +215,29 @@ async function measure(url: string): Promise<Result> {
         ),
       ),
     );
+    let canvasesStreamed = 0;
+    if (canvas) {
+      const frames = await host.evaluate(async () => {
+        const w = window as any;
+        w.__capture.requestKey();
+        await new Promise((done) => setTimeout(done, 800));
+        w.__capture.stop();
+        return [...w.__frames.entries()];
+      });
+      canvasesStreamed = await viewer.evaluate(async (frames: [number, unknown[]][]) => {
+        const w = window as any;
+        const player = new w.Tandem.CanvasPlayer(() => {});
+        for (const [id, messages] of frames) {
+          const target = () => {
+            const node = w.__mirror.nodeOf(id);
+            return node?.tagName === "CANVAS" || node?.tagName === "VIDEO" ? node : null;
+          };
+          for (const message of messages) player.play(String(id), message, target);
+        }
+        await new Promise((done) => setTimeout(done, 500));
+        return frames.length;
+      }, frames);
+    }
     await viewer.waitForTimeout(1500);
     const freeze = "*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important}";
     await Promise.all([host.addStyleTag({ content: freeze }), viewer.addStyleTag({ content: freeze })]);
@@ -241,6 +279,7 @@ async function measure(url: string): Promise<Result> {
       opsKBPerMin: round(kb(opsJson.length) / minutes),
       opsGzipKBPerMin: round(kb(gzipSync(opsJson).length) / minutes),
       missing,
+      canvasesStreamed,
       brokenStyles,
       fidelity: round(fidelity * 100),
     };
@@ -316,5 +355,6 @@ for (const r of ok) {
   );
 }
 console.log(`\nasset proxy: ${proxy ? "on for fonts and CORS images, like the extension's" : "off"}`);
+console.log(`canvas streaming: ${canvas ? "on" : "off"}`);
 console.log("summary", summary);
 console.log(`saved results/${stamp}/ (screenshots for sites under 95%)`);

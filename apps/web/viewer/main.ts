@@ -1,4 +1,5 @@
 import {
+  CanvasPlayer,
   Mirror,
   anchorFor,
   applyScrollPosition,
@@ -59,6 +60,7 @@ const stats = {
   tapsSent: 0,
   timing: {} as Record<string, number>,
   hostWaits: [] as number[],
+  videoMessages: 0,
 };
 
 const mark = (step: string) => {
@@ -499,6 +501,7 @@ const attachFrame = async (frameId: number, entry: MirroredFrame) => {
   captureInput(nested, (node) => nestedMirror.idFor(node), frameId);
   for (const message of entry.history) applyToFrame(entry, message);
   attachFrames();
+  setTimeout(watchMedia, 0);
 };
 
 const attachFrames = () => {
@@ -532,10 +535,81 @@ const primeVideos = () => {
   }
 };
 
+const canvasPlayer = new CanvasPlayer((key) => send({ type: "keyframe", items: [key.split(":").map(Number) as [number, number]] }));
+Object.assign(stats, { video: canvasPlayer.stats });
+
+const canvasIn = (frameId: number, id: number) => () => {
+  const el = elementOf(mirrorOf(frameId)?.nodeOf(id));
+  return el?.tagName === "CANVAS" || el?.tagName === "VIDEO" ? (el as HTMLCanvasElement | HTMLVideoElement) : null;
+};
+
+const onScreen = new Set<string>();
+const keyOf = new WeakMap<Element, string>();
+const elementOfKey = new Map<string, Element>();
+let lastVisible = "";
+let visibleTimer: ReturnType<typeof setTimeout> | undefined;
+
+const sendVisible = () => {
+  visibleTimer = undefined;
+  const items = [...onScreen].map((key) => key.split(":").map(Number) as [number, number]);
+  const encoded = JSON.stringify(items);
+  if (encoded === lastVisible) return;
+  lastVisible = encoded;
+  send({ type: "visible", items });
+};
+
+const visibility = new IntersectionObserver(
+  (entries) => {
+    for (const entry of entries) {
+      const key = keyOf.get(entry.target);
+      if (!key) continue;
+      if (entry.isIntersecting) onScreen.add(key);
+      else onScreen.delete(key);
+    }
+    visibleTimer ??= setTimeout(sendVisible, 100);
+  },
+  { rootMargin: "300px" },
+);
+
+const watchMedia = () => {
+  const roots: [number, Mirror, Document][] = [[0, mirror, doc]];
+  for (const [frameId, entry] of childFrames) {
+    const nested = (entry.el as HTMLIFrameElement | null)?.contentDocument;
+    if (entry.mirror && nested) roots.push([frameId, entry.mirror, nested]);
+  }
+  const seen = new Set<string>();
+  const walk = (frameId: number, owner: Mirror, root: Document | ShadowRoot) => {
+    for (const el of root.querySelectorAll("*")) {
+      if (el.tagName === "CANVAS" || el.tagName === "VIDEO" || el.tagName === "IFRAME") {
+        const id = owner.idFor(el);
+        if (id === undefined) continue;
+        const key = `${frameId}:${id}`;
+        seen.add(key);
+        if (keyOf.get(el) !== key) {
+          keyOf.set(el, key);
+          elementOfKey.set(key, el);
+          visibility.observe(el);
+        }
+      }
+      if (el.shadowRoot) walk(frameId, owner, el.shadowRoot);
+    }
+  };
+  for (const [frameId, owner, root] of roots) walk(frameId, owner, root);
+  for (const [key, el] of elementOfKey) {
+    if (seen.has(key) && el.isConnected) continue;
+    elementOfKey.delete(key);
+    visibility.unobserve(el);
+    onScreen.delete(key);
+  }
+  visibleTimer ??= setTimeout(sendVisible, 100);
+};
+setInterval(watchMedia, 1000);
+
 const showSnapshot = (snapshot: Snapshot) => {
   mark("snapshot");
   mirror.applySnapshot(snapshot);
   stats.snapshots++;
+  setTimeout(watchMedia, 0);
   viewport = snapshot.viewport;
   url.textContent = snapshot.url;
   document.title = `Tandem ${new URL(snapshot.url).hostname}`;
@@ -636,11 +710,15 @@ const onMessage = (message: HostMessage) => {
   } else if (message.type === "fills") {
     mirror.applyFills(message.fills);
     attachFrames();
+    setTimeout(watchMedia, 0);
     mark("complete");
     primeVideos();
     followSoon();
   } else if (message.type === "asset") {
     answerAsset(message);
+  } else if (message.type === "canvas") {
+    stats.videoMessages++;
+    canvasPlayer.play(`${message.frame ?? 0}:${message.id}`, message.message, canvasIn(message.frame ?? 0, message.id));
   } else if (message.type === "caret") {
     const target = mirrorOf(message.frame ?? 0);
     const node = message.caret ? target?.nodeOf(message.caret.anchor.id) : undefined;
@@ -839,7 +917,8 @@ if (room) {
       const { socket, welcome, snapshot, painted, complete } = stats.timing;
       const waits = stats.hostWaits.slice(-200);
       const hostWait = waits.length ? `, host wait ${Math.round(percentile(waits, 50))}` : "";
-      statsLine.textContent = `page ${socket ?? "-"}, joined ${welcome ?? "-"}, data ${snapshot ?? "-"}, ready ${painted ?? "-"}, rest ${complete ?? "-"}${hostWait} ms`;
+      const video = canvasPlayer.stats;
+      statsLine.textContent = `page ${socket ?? "-"}, joined ${welcome ?? "-"}, data ${snapshot ?? "-"}, ready ${painted ?? "-"}, rest ${complete ?? "-"}${hostWait} ms, video ${stats.videoMessages} in, ${video.decoded} shown, ${video.errors} errors${video.lastError ? ` (${video.lastError})` : ""}`;
       return;
     }
     if (!recent.length && stats.timing.painted) parts.push(`ready in ${stats.timing.painted} ms`);
